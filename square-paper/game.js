@@ -1,314 +1,290 @@
-(function () {
-  const V=FoldView;
-  const questions=FoldModels.items.map(({name,net},i)=>({name,net,number:i+1}));
-  const sample=FoldModels.sample;
-  const els=Object.fromEntries([...document.querySelectorAll('[id]')].map(el=>[el.id,el]));
-  const viewer=els.viewer;
-  const netCanvas=els['net-canvas'];
-  const allSheets=[...questions,sample];
-  const stepDuration=520;
-  const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
-  const foldCanvas=els['fold-canvas'];
-  const scrub=els['fold-range'];
-  const colorButtons=[...document.querySelectorAll('[data-paper-color]')];
-  let colored=false;
-  let index=0,current=questions[0],mode='net';
-  let zoom=1,netYaw=0,netPitch=0,pan=[0,0];
+(function(){
+  const $=id=>document.getElementById(id);
+  const models=FoldModels, V=FoldView;
+  const {clamp,cells,blend}=FoldGeometry;
+  const reduced=matchMedia('(prefers-reduced-motion: reduce)');
+  const number=n=>String(n).padStart(2,'0');
+  const canvas=$('model');
+  let index=0,model,step,frame=0,numbers=false,white=true;
+  let quiz=false,selected,submitted=false,choices=[];
+  const camera={yaw:0,pitch:0,zoom:1};
   const pointers=new Map();
-  function questionTitle(q){return q===sample?'教学样题':'第 '+String(q.number).padStart(2,'0')+' 题';}
-  function selectTile(question){
-    for(const tile of tiles) tile.button.classList.toggle('is-selected',tile.question===question);
-  }
-  const tiles=allSheets.map(question=>{
-    const button=document.createElement('button');
-    button.className='board-tile';
-    button.type='button';
-    const name=questionTitle(question)+' 展开图';
-    button.setAttribute('aria-label',name);
-    button.title=name;
-    const canvas=document.createElement('canvas');
-    canvas.setAttribute('aria-hidden','true');
-    const label=document.createElement('span');
-    label.className='board-number';
-    label.textContent=question===sample?'样':String(question.number).padStart(2,'0');
-    label.setAttribute('aria-hidden','true');
-    button.append(canvas,label);
-    button.addEventListener('click',event=>{
-      selectTile(question);
-      if(event.detail===0||event.pointerType==='touch'||matchMedia('(pointer: coarse)').matches) openViewer(question);
-    });
-    button.addEventListener('dblclick',()=>openViewer(question));
-    els['board-grid'].append(button);
-    return {question,button,canvas};
-  });
-  function renderBoard(){
-    for(const {question,canvas} of tiles){
-      V.drawNet(canvas,question.net,{colored});
-    }
-  }
-  let rotation=0,foldRotation=0,progress=0,yaw=0,pitch=0,drag=null,frame=0;
+  const pitch=m=>m.id==='plane'?.7:.46;
+  const yaw=m=>m.id==='plane'?-.62:.59;
+  const hashIndex=()=>Math.max(0,models.findIndex(m=>'#'+m.id===location.hash));
 
-  function renderNet(){
-    if(!viewer.open||mode!=='net') return;
-    if(netYaw===0&&netPitch===0) V.drawNet(netCanvas,current.net,{rotation,zoom,pan,colored});
-    else V.drawModel(netCanvas,current.net,{yaw:netYaw,pitch:netPitch,progress:0,rotation,flat:true,zoom,pan,colored});
+  function printPage(){
+    const h=document.createElement('h1');
+    h.textContent='折面成物　'+number(index+1)+' / 03　'+model.name;
+    $('paper').replaceChildren(h,document.querySelector('.legend').cloneNode(true));
+    $('paper').insertAdjacentHTML('beforeend',V.diagram(model,{numbers:true,plain:true,prefix:'paper'})+
+      '<div class="steps"><div>'+
+      '<p>① 图案朝上，沿黑色实线裁外轮廓和内部切口。剪到线端就停。</p>'+
+      '<p>② 按数字顺序，折动虚线旁标有该数字的一侧。先把 8 个斜纹衬片沿蓝线向纸背折 180°，贴平固定。</p>'+
+      '<p>③ 其余蓝色长虚线山折 90°，橙色短虚线谷折 90°。向你凸起的是山折，向里凹下的是谷折。</p>'+
+      '<p>④ 参照右图合拢各面，用透明胶带固定接缝。</p>'+
+      '</div><canvas></canvas></div>');
+    V.modelView($('paper').querySelector('canvas'),model,model.count,{},480);
   }
-  function renderFold(){
-    if(!viewer.open||mode!=='fold') return;
-    if(progress===0) V.drawNet(foldCanvas,current.net,{rotation:foldRotation,colored});
-    else V.drawModel(foldCanvas,current.net,{
-      yaw,pitch,progress,rotation:foldRotation,colored,
-    });
+  function showNet(){
+    $('net').innerHTML=V.diagram(model,{numbers});
+    $('numbers').setAttribute('aria-pressed',numbers);
+    $('numbers').textContent=numbers?'隐藏折序':'显示折序';
   }
-  function toggleColor(){
-    colored=!colored;
-    for(const button of colorButtons){
-      button.setAttribute('aria-pressed',String(colored));
-      button.title=colored?'切回裸色':'按面片上色';
+  function draw(){
+    V.modelView(canvas,model,step,{...camera,white});
+  }
+  function sync(){
+    const k=Math.ceil(step), edge=model.hinges[k-1];
+    const finished=step>=model.count,flat=step===0;
+    $('scrub').max=model.count;
+    $('scrub').value=step;
+    $('scrub').setAttribute('aria-valuetext','第 '+k+' 折，共 '+model.count+' 折');
+    $('count').textContent=number(k)+' / '+model.count+' 折';
+    $('previous-step').disabled=$('flat').disabled=flat;
+    $('next-step').disabled=finished;
+    $('play').textContent=frame?'Ⅱ　暂停':flat||finished?'▶　播放折叠':'▶　继续折叠';
+    let note=flat?'沿黑色实线裁开，保留所有方格':finished?'折叠完成 · 拖动模型查看各面':'';
+    if(!note){
+      const action={tuck:'衬片向背面折 180°',valley:'谷折 90°',ridge:'山折 90°'}[edge.type];
+      note=V.location(edge.child)+' 与 '+V.location(model.parents[edge.child])+' 之间 · '+action;
     }
-    renderBoard();
-    renderNet();
-    renderFold();
-  }
-  function syncPlayback(){
-    const percent=progress===1?100:Math.min(99,Math.floor(progress*100));
-    const resultVisible=progress===1;
-    const result=els['model-result'];
-    const steps=current.net.steps;
-    const step=Math.max(0,Math.ceil(progress*steps-1e-8));
-    scrub.value=String(progress===1?1000:Math.min(999,Math.round(progress*1000)));
-    scrub.setAttribute('aria-valuetext',percent+'%');
-    els['fold-percent'].textContent=percent+'%';
-    els['fold-step'].textContent=step+' / '+steps+' 步　'+(step ? current.net.stages[step-1] : '异形底板');
-    els['prev-step'].disabled=progress===0;
-    els['next-step'].disabled=resultVisible;
-    els['play-fold'].textContent=frame?'暂停':progress===1?'重播折叠':progress>0?'继续播放':'播放折叠';
-    els['back-to-flat'].disabled=progress===0&&!frame;
-    els['reset-view'].disabled=yaw===0&&pitch===0;
-    foldCanvas.classList.toggle('can-orbit',progress>0);
-    if(resultVisible&&result.hidden){
-      els['model-name'].textContent=current.name;
-      els['model-clue'].textContent='主楼与两翼已合拢。拖动查看屋脊、山墙和底面。';
-      foldCanvas.setAttribute('aria-label',current.name+'，折叠完成的立体模型');
-    }else if(!resultVisible&&!result.hidden){
-      foldCanvas.setAttribute('aria-label','从展开图折成立体模型的动画');
-    }
-    result.hidden=!resultVisible;
-  }
-  function showProgress(next){
-    progress=next;
-    syncPlayback();
-    renderFold();
+    if($('status').textContent!==note)$('status').textContent=note;
+    V.mark($('net').querySelector('svg'),finished ? null : edge);
+    draw();
   }
   function stop(){
-    if(frame) cancelAnimationFrame(frame);
+    cancelAnimationFrame(frame);
     frame=0;
   }
-  function resetPose(){
-    progress=0;
-    foldRotation=rotation;
-    yaw=0;
-    pitch=0;
-    drag=null;
-  }
-  function resetInspection(){
-    zoom=1;
-    netYaw=netPitch=0;
-    pan=[0,0];
-    pointers.clear();
-    rotation=0;
-    syncZoom();
-  }
-  function syncZoom(){
-    els['zoom-level'].textContent=Math.round(zoom*100)+'%';
-    els['zoom-out'].disabled=zoom<=.6;
-    els['zoom-in'].disabled=zoom>=3;
-  }
-  function adjustZoom(next){
-    zoom=Math.min(3,Math.max(.6,next));
-    syncZoom();
-    renderNet();
-  }
-  function showQuestion(question){
+  function seek(value){
     stop();
-    current=question;
-    resetInspection();
-    resetPose();
-    selectTile(question);
-    els.prev.disabled=index===0;
-    els.next.disabled=index===allSheets.length-1;
-    const label=questionTitle(question);
-    els['viewer-title'].textContent=label;
-    netCanvas.setAttribute('aria-label',label+'可旋转的展开图');
-    els['model-result'].hidden=true;
-    foldCanvas.setAttribute('aria-label','从展开图折成立体模型的动画');
-    syncPlayback();
-    renderNet();
-    renderFold();
+    step=clamp(value,0,model.count);
+    sync();
   }
-  function openViewer(question){
-    if(viewer.open) return;
-    index=allSheets.indexOf(question);
-    viewer.showModal();
-    setMode('net');
-    showQuestion(question);
-  }
-  function go(next){
-    if(next<0||next>=allSheets.length) return;
-    index=next;
-    showQuestion(allSheets[index]);
-  }
-  function setMode(next){
+  function playTo(target,ms){
     stop();
-    mode=next;
-    els['net-panel'].hidden=mode!=='net';
-    els['fold-panel'].hidden=mode!=='fold';
-    els['show-net'].setAttribute('aria-pressed',String(mode==='net'));
-    els['show-fold'].setAttribute('aria-pressed',String(mode==='fold'));
-    syncPlayback();
-    renderNet();
-    renderFold();
-  }
-  function playTo(target){
-    stop();
-    const startProgress=progress;
-    const start=performance.now();
-    const distance=target-startProgress;
-    const time=Math.max(130,Math.abs(distance)*current.net.steps*(reducedMotion.matches?160:stepDuration));
-    function tick(now){
-      const fraction=Math.min(1,(now-start)/time);
-      const next=fraction===1?target:startProgress+distance*fraction;
-      frame=fraction===1?0:requestAnimationFrame(tick);
-      showProgress(next);
+    const start=step, t0=performance.now();
+    function tick(time){
+      const t=clamp((time-t0)/ms,0,1);
+      step=t===1?target:start+(target-start)*t;
+      frame=t===1?0:requestAnimationFrame(tick);
+      sync();
     }
     frame=requestAnimationFrame(tick);
-    syncPlayback();
+    sync();
   }
-  function play(){
-    if(frame){
-      stop();
-      syncPlayback();
-      return;
+  function reset(){
+    Object.assign(camera,{yaw:0,pitch:0,zoom:1});
+    pointers.clear();
+  }
+  $('play').onclick=()=>{
+    if(frame){stop();sync();return;}
+    if(step===model.count || step===0){reset();step=0;}
+    playTo(model.count,Math.max(200,(model.count-step)*430));
+    if(window.innerWidth<=760)$('playback').scrollIntoView({block:'end',behavior:reduced.matches?'instant':'smooth'});
+  };
+  $('scrub').oninput=e=>seek(Number(e.target.value));
+  $('flat').onclick=()=>{reset();seek(0);};
+  function byStep(dir){
+    const next=clamp(dir>0?Math.floor(step)+1:Math.ceil(step)-1,0,model.count);
+    if(reduced.matches)seek(next);
+    else playTo(next,380);
+  }
+  $('previous-step').onclick=()=>byStep(-1);
+  $('next-step').onclick=()=>byStep(1);
+  $('numbers').onclick=()=>{numbers=!numbers;showNet();sync();};
+  $('color').onclick=()=>{
+    white=!white;
+    $('color').setAttribute('aria-pressed',!white);
+    $('color').textContent=white?'上色':'白模';
+    $('result').querySelector('h2').textContent=white?'立体白模':'立体纸模';
+    draw();
+  };
+  $('print').onclick=()=>{stop();sync();printPage();window.print();};
+  window.addEventListener('beforeprint',printPage);
+  $('help').onclick=()=>{stop();sync();$('guide').showModal();};
+
+  // Transform screen coordinates into the diagram's viewBox at any size.
+  $('net').onclick=event=>{
+    const svg=$('net').querySelector('svg');
+    const p=new DOMPoint(event.clientX,event.clientY).matrixTransform(svg.getScreenCTM().inverse());
+    const x=p.x/60,y=9-p.y/60;
+    let best=.16,match;
+    for(const e of model.hinges){
+      const [a,b]=e.a,[c,d]=e.b;
+      const t=clamp((x-a)*(c-a)+(y-b)*(d-b),0,1);
+      const dist=Math.hypot(x-a-t*(c-a),y-b-t*(d-b));
+      const [u,v]=blend(blend(e.a,e.b,.5),cells[e.child],.4);
+      const delta=numbers?Math.min(dist,Math.hypot(x-u,y-v)):dist;
+      if(delta<best){best=delta;match=e;}
     }
-    if(progress===1) resetPose();
-    playTo(1);
+    if(!match){openZoom(model);return;}
+    reset();
+    step=match.step-1;
+    if(reduced.matches)seek(match.step);
+    else playTo(match.step,820);
+  };
+
+  // A quiz uses the very same three plans. Choosing a diagram never changes
+  // which mesh is shown until the answer has been checked.
+  function newQuestion(){
+    submitted=false;selected=null;
+    $('check').disabled=true;
+    $('verify').hidden=$('retry').hidden=true;
+    $('verdict').textContent='选择一张图，放大后再确认答案。';
+    $('options').replaceChildren();
+    choices=[...models];
+    for(let i=2;i>0;i--){
+      const j=Math.floor(Math.random()*(i+1));
+      [choices[i],choices[j]]=[choices[j],choices[i]];
+    }
+    choices.forEach((m,i)=>{
+      const b=document.createElement('button');
+      b.innerHTML=V.diagram(m,{coords:false,prefix:'q'+i})+String.fromCharCode(65+i);
+      b.setAttribute('aria-pressed','false');
+      b.onclick=()=>{
+        if(!submitted){
+          selected=m;
+          [...$('options').children].forEach(el=>el.setAttribute('aria-pressed',el===b));
+          $('check').disabled=false;
+          $('verdict').textContent='已选 '+String.fromCharCode(65+i)+'，可以重新选择。';
+        }
+        openZoom(m,'选项 '+String.fromCharCode(65+i));
+      };
+      $('options').append(b);
+    });
   }
-  function stepBy(direction){
-    const count=current.net.steps;
-    const live=progress*count;
-    const step=direction>0?Math.floor(live+1e-8)+1:Math.ceil(live-1e-8)-1;
-    playTo(Math.max(0,Math.min(count,step))/count);
+  $('check').onclick=()=>{
+    if(!selected||submitted)return;
+    submitted=true;
+    $('check').disabled=true;
+    $('verify').hidden=$('retry').hidden=false;
+    const answer=choices.indexOf(model);
+    $('options').children[answer].classList.add('correct');
+    if(selected!==model)$('options').children[choices.indexOf(selected)].classList.add('wrong');
+    $('verdict').textContent=selected===model?'答对了！这张图能折出'+model.name+'。':
+      '你选的是'+selected.name+'。正确答案是 '+String.fromCharCode(65+answer)+'，能折出'+model.name+'。';
+  };
+  $('verify').onclick=()=>{show(index,false);$('play').click();};
+  $('retry').onclick=newQuestion;
+  const dots=models.map((m,i)=>{
+    const b=document.createElement('button');
+    b.setAttribute('aria-label','第 '+(i+1)+' 张');
+    b.onclick=()=>show(i,quiz);
+    $('dots').append(b);return b;
+  });
+  function show(next,challenge){
+    stop();
+    quiz=challenge;
+    index=(next+models.length)%models.length;
+    model=models[index];
+    step=model.count;
+    reset();
+    dots.forEach((b,i)=>{if(i===index)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
+    $('counter').textContent=number(index+1)+' / 03';
+    $('name').textContent=quiz?'猜折法':model.name;
+    $('hint').textContent=quiz?'旋转模型，再选出对应的展开图。':model.hint;
+    $('browse').setAttribute('aria-pressed',!quiz);
+    $('quiz').setAttribute('aria-pressed',quiz);
+    $('choices').hidden=!quiz;
+    $('pattern').hidden=$('playback').hidden=$('print').hidden=quiz;
+    if(quiz)newQuestion();
+    else{
+      history.replaceState(null,'','#'+model.id);
+      showNet();
+    }
+    sync();
   }
-  els.prev.addEventListener('click',()=>go(index-1));
-  els.next.addEventListener('click',()=>go(index+1));
-  els['show-net'].addEventListener('click',()=>setMode('net'));
-  els['show-fold'].addEventListener('click',()=>setMode('fold'));
-  els['open-help'].addEventListener('click',()=>els['help-dialog'].showModal());
-  els['open-sample'].addEventListener('click',()=>{
-    els['help-dialog'].close();
-    openViewer(sample);
+  $('prev').onclick=()=>show(index-1,quiz);
+  $('next').onclick=()=>show(index+1,quiz);
+  $('quiz').onclick=()=>show(index,true);
+  $('browse').onclick=()=>show(index,false);
+  window.addEventListener('hashchange',()=>show(hashIndex(),false));
+  document.addEventListener('keydown',e=>{
+    if(document.querySelector('dialog[open]') || e.target.matches('canvas,input') || e.altKey||e.ctrlKey||e.metaKey)return;
+    if(e.key==='ArrowLeft'||e.key==='ArrowRight'){
+      e.preventDefault();show(index+(e.key==='ArrowLeft'?-1:1),quiz);
+    }
   });
-  viewer.addEventListener('close',stop);
-  for(const dialog of [viewer,els['help-dialog']]){
-    dialog.addEventListener('click',event=>{if(event.target===dialog) dialog.close();});
+  for(const area of [document.querySelector('.titlebar'),$('net')]){
+    let start;
+    area.addEventListener('touchstart',e=>{
+      start=e.touches.length===1 ? e.touches[0] : null;
+    },{passive:true});
+    area.addEventListener('touchend',e=>{
+      if(!start)return;
+      const dx=e.changedTouches[0].clientX-start.clientX,dy=e.changedTouches[0].clientY-start.clientY;
+      start=null;
+      if(Math.abs(dx)>55 && Math.abs(dx)>2*Math.abs(dy)){
+        if(e.cancelable)e.preventDefault();
+        show(index+(dx<0?1:-1),quiz);
+      }
+    },{passive:false});
   }
-  els['rotate-net'].addEventListener('click',()=>{
-    rotation=(rotation+1)%4;
-    renderNet();
-    if(progress===0) foldRotation=rotation;
-  });
-  els['reset-net'].addEventListener('click',()=>{
-    resetInspection();
-    if(progress===0) foldRotation=0;
-    renderNet();
-  });
-  els['zoom-in'].addEventListener('click',()=>adjustZoom(zoom+.2));
-  els['zoom-out'].addEventListener('click',()=>adjustZoom(zoom-.2));
-  netCanvas.addEventListener('wheel',event=>{
-    event.preventDefault();
-    adjustZoom(zoom*Math.exp(-event.deltaY*.002));
-  },{passive:false});
-  netCanvas.addEventListener('pointerdown',event=>{
-    if(event.button!==0) return;
-    pointers.set(event.pointerId,[event.clientX,event.clientY]);
-    netCanvas.setPointerCapture(event.pointerId);
-  });
-  netCanvas.addEventListener('pointermove',event=>{
-    const previous=pointers.get(event.pointerId);
-    if(!previous) return;
-    const point=[event.clientX,event.clientY];
-    pointers.set(event.pointerId,point);
+
+  function turn(x,y){
+    camera.yaw+=x;
+    camera.pitch=clamp(camera.pitch+y,-Math.PI/2-pitch(model),Math.PI/2-pitch(model));
+    draw();
+  }
+  $('left').onclick=()=>turn(-Math.PI/6,0);
+  $('right').onclick=()=>turn(Math.PI/6,0);
+  $('reset').onclick=()=>{reset();draw();};
+  for(const [id,a] of [['front',0],['top',Math.PI/2],['base',-Math.PI/2]]){
+    $(id).onclick=()=>{reset();turn(-yaw(model),a-pitch(model));};
+  }
+  canvas.onkeydown=e=>{
+    const move={ArrowLeft:[-.2,0],ArrowRight:[.2,0],ArrowUp:[0,.2],ArrowDown:[0,-.2]}[e.key];
+    if(move){e.preventDefault();turn(...move);}
+  };
+  canvas.onpointerdown=e=>{
+    pointers.set(e.pointerId,[e.clientX,e.clientY]);
+    canvas.setPointerCapture(e.pointerId);
+  };
+  canvas.onpointermove=e=>{
+    const prev=pointers.get(e.pointerId);
+    if(!prev)return;
+    const now=[e.clientX,e.clientY];
+    pointers.set(e.pointerId,now);
     if(pointers.size===2){
-      const other=[...pointers].find(([id])=>id!==event.pointerId)[1];
-      const before=Math.hypot(...FoldGeometry.sub(previous,other));
-      if(before>0) adjustZoom(zoom*Math.hypot(...FoldGeometry.sub(point,other))/before);
-      return;
-    }
-    if(pointers.size!==1) return;
-    const [dx,dy]=FoldGeometry.sub(point,previous);
-    if(event.shiftKey){
-      pan=[Math.max(-netCanvas.clientWidth*.7,Math.min(netCanvas.clientWidth*.7,pan[0]+dx)),
-        Math.max(-netCanvas.clientHeight*.7,Math.min(netCanvas.clientHeight*.7,pan[1]+dy))];
-    }else{
-      netYaw+=dx*.012;
-      netPitch=Math.max(-1.43,Math.min(1.43,netPitch+dy*.012));
-    }
-    renderNet();
-  });
-  for(const event of ['lostpointercapture','pointercancel'])
-    netCanvas.addEventListener(event,e=>pointers.delete(e.pointerId));
+      const q=[...pointers].find(([id])=>id!==e.pointerId)[1];
+      const len=p=>Math.hypot(p[0]-q[0],p[1]-q[1])||1;
+      camera.zoom=clamp(camera.zoom*len(now)/len(prev),.5,3);
+      draw();
+    }else turn((now[0]-prev[0])*.012,(prev[1]-now[1])*.012);
+  };
+  canvas.onlostpointercapture=e=>pointers.delete(e.pointerId);
+  canvas.onwheel=e=>{e.preventDefault();camera.zoom=clamp(camera.zoom*Math.exp(-e.deltaY*.002),.5,3);draw();};
+  new ResizeObserver(draw).observe(canvas);
 
-  els['play-fold'].addEventListener('click',play);
-  els['prev-step'].addEventListener('click',()=>stepBy(-1));
-  els['next-step'].addEventListener('click',()=>stepBy(1));
-  els['back-to-flat'].addEventListener('click',()=>{
-    stop();
-    resetPose();
-    showProgress(0);
-  });
-  els['reset-view'].addEventListener('click',()=>{
-    yaw=pitch=0;
-    syncPlayback();
-    renderFold();
-  });
-  scrub.addEventListener('input',()=>{
-    stop();
-    showProgress(Number(scrub.value)/1000);
-  });
-  foldCanvas.addEventListener('pointerdown',event=>{
-    if(!progress||drag||event.button!==0) return;
-    stop();
-    syncPlayback();
-    drag={id:event.pointerId,x:event.clientX,y:event.clientY};
-    foldCanvas.setPointerCapture(event.pointerId);
-  });
-  foldCanvas.addEventListener('pointermove',event=>{
-    if(!drag||drag.id!==event.pointerId) return;
-    yaw+=(event.clientX-drag.x)*.011;
-    pitch=Math.max(-1.3,Math.min(1.18,pitch+(event.clientY-drag.y)*.009));
-    drag={id:drag.id,x:event.clientX,y:event.clientY};
-    syncPlayback();
-    renderFold();
-  });
-  function releasePointer(){drag=null;}
-  foldCanvas.addEventListener('lostpointercapture',releasePointer);
-  foldCanvas.addEventListener('pointercancel',releasePointer);
-
-  document.addEventListener('keydown',event=>{
-    if(!viewer.open||event.repeat||event.target.matches('input,button')) return;
-    if(event.code==='Space'&&mode==='fold'){event.preventDefault();play();}
-    if(event.key==='ArrowLeft') go(index-1);
-    if(event.key==='ArrowRight') go(index+1);
-  });
-  const viewObserver=new ResizeObserver(()=>{
-    renderNet();
-    renderFold();
-  });
-  viewObserver.observe(netCanvas);
-  viewObserver.observe(foldCanvas);
-  const boardObserver=new ResizeObserver(renderBoard);
-  boardObserver.observe(els['board-grid']);
-  for(const button of colorButtons) button.addEventListener('click',toggleColor);
-  els['board-count'].textContent=allSheets.length+' 张';
-  renderBoard();
+  let zoom=1,offset=[0,0],drag;
+  const stage=$('zoom-stage');
+  function setZoom(value){
+    zoom=clamp(value,1,4);
+    offset=offset.map((n,i)=>{
+      const lim=(zoom-1)*(i?stage.clientHeight:stage.clientWidth)/2;
+      return clamp(n,-lim,lim);
+    });
+    $('fit').textContent=Math.round(zoom*100)+'%';
+    $('minus').disabled=zoom===1;
+    $('plus').disabled=zoom===4;
+    $('zoom-net').style.transform='translate('+offset[0]+'px,'+offset[1]+'px) scale('+zoom+')';
+  }
+  function openZoom(m,title){
+    stop();sync();
+    $('zoom-title').textContent=title||m.name+' · 展开图';
+    $('zoom-net').innerHTML=V.diagram(m,{numbers:!quiz&&numbers,prefix:'zoom'});
+    $('zoom-dialog').showModal();
+    setZoom(1);
+  }
+  $('enlarge').onclick=()=>openZoom(model);
+  $('fit').onclick=()=>setZoom(1);
+  $('minus').onclick=()=>setZoom(zoom-.5);
+  $('plus').onclick=()=>setZoom(zoom+.5);
+  stage.onwheel=e=>{e.preventDefault();setZoom(zoom*Math.exp(-e.deltaY*.002));};
+  stage.onpointerdown=e=>{drag=[e.clientX,e.clientY,...offset];stage.setPointerCapture(e.pointerId);};
+  stage.onpointermove=e=>{if(drag){offset=[drag[2]+e.clientX-drag[0],drag[3]+e.clientY-drag[1]];setZoom(zoom);}};
+  stage.onlostpointercapture=()=>{drag=null;};
+  show(hashIndex(),false);
 })();

@@ -1,97 +1,77 @@
-// Paper coordinates are in the XY plane. The face visible in the diagram faces +Z.
-(function () {
-  const add = (a,b) => a.map((v,i) => v+b[i]);
-  const sub = (a,b) => a.map((v,i) => v-b[i]);
-  const mul = (a,k) => a.map(v => v*k);
-  const dot = (a,b) => a.reduce((sum,v,i) => sum+v*b[i],0);
-  const cross = (a,b) => [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
-  const unit = v => mul(v,1/Math.hypot(...v));
-  const mix = (a,b,t) => add(a,mul(sub(b,a),t));
-  const eps = 1e-7;
-  const normal = ([a,b,c]) => unit(cross(sub(b,a),sub(c,a)));
+(function(){
+  const add=(a,b)=>a.map((x,i)=>x+b[i]);
+  const sub=(a,b)=>a.map((x,i)=>x-b[i]);
+  const mul=(a,s)=>a.map(x=>x*s);
+  const dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0);
+  const cross=([a,b,c],[x,y,z])=>[b*z-c*y,c*x-a*z,a*y-b*x];
+  const unit=a=>mul(a,1/Math.hypot(...a));
+  const blend=(a,b,t)=>add(mul(a,1-t),mul(b,t));
+  const ease=t=>t*t*(3-2*t);
+  const clamp=(x,l,h)=>Math.min(h,Math.max(l,x));
+  const transform=(axes,p)=>p.reduce((q,v,i)=>add(q,mul(axes[i],v)),[0,0,0]);
 
-  function clip(poly,distance) {
-    const out = [];
-    poly.forEach((p,i) => {
-      const q = poly[(i+1)%poly.length], a = distance(p), b = distance(q);
-      if (a >= -eps) out.push(p);
-      if ((a > eps && b < -eps) || (a < -eps && b > eps)) out.push(mix(p,q,a/(a-b)));
-    });
-    return out.length >= 3 ? out : [];
+  function rotate(p,n,angle){
+    const c=Math.cos(angle),s=Math.sin(angle);
+    return add(add(mul(p,c),mul(cross(n,p),s)),mul(n,dot(n,p)*(1-c)));
   }
 
-  // Split long edges where a shorter flap meets them. The render polygons stay
-  // convex and have no redundant vertices, even at a T junction.
-  function sheet(panels,steps) {
-    const vertices = [], samplers = [], seams = new Map();
-    const faces = panels.map(({polygon,point}) => {
-      const area = polygon.reduce((s,[x,y],i) => {
-        const [u,v] = polygon[(i+1)%polygon.length];
-        return s+x*v-y*u;
-      },0);
-      if (area<0) polygon.reverse();
-      return polygon.map(p => {
-        const i = vertices.findIndex(q => Math.abs(q[0]-p[0])<eps && Math.abs(q[1]-p[1])<eps);
-        if (i>=0) return i;
-        samplers.push(t => point(p,t));
-        return vertices.push(p)-1;
-      });
-    });
-    faces.forEach((ids,face) => ids.forEach((from,i) => {
-      const a = vertices[from], b = vertices[ids[(i+1)%ids.length]], d = sub(b,a);
-      const run = [], squared = dot(d,d);
-      vertices.forEach((p,id) => {
-        const x=p[0]-a[0], y=p[1]-a[1];
-        if (Math.abs(x*d[1]-y*d[0])>=eps) return;
-        const u=(x*d[0]+y*d[1])/squared;
-        if (u>=-eps && u<=1+eps) run.push({id,u});
-      });
-      run.sort((p,q) => p.u-q.u);
-      for (let j=1;j<run.length;j++) {
-        const a = run[j-1].id, b = run[j].id, key = [Math.min(a,b),Math.max(a,b)].join('/');
-        if (!seams.has(key)) seams.set(key,{a,b,left:face,type:'border'});
-        else Object.assign(seams.get(key),{right:face,type:'flat'});
+  const cells=[];
+  FoldBank.rows.forEach((row,y)=>[...row].forEach((v,x)=>{
+    if(v==='#') cells.push([x+.5,FoldBank.rows.length-y-.5,0]);
+  }));
+  const deltas=[[1,0,0],[0,1,0],[-1,0,0],[0,-1,0]];
+  const neighbors=cells.map(p=>deltas.map(d=>cells.findIndex(q=>dot(sub(q,p),d)===1 && Math.hypot(...sub(q,p))===1)));
+
+  // Each parent-child connection is a permanent hinge. Neighboring cells
+  // that move independently need a slit, even if they meet again at the end.
+  function prepare(plan){
+    const {parents,bend,order,basis}=plan;
+    const root=parents.indexOf(-1);
+    const frames=[...basis,cross(...basis)];
+    const sequence=[root],patch=[];
+    patch[root]=root;
+    for(const i of sequence) parents.forEach((p,j)=>{
+      if(p===i){
+        sequence.push(j);
+        patch[j]=bend[j] ? j : patch[i];
       }
+    });
+    const edges=[];
+    neighbors.forEach((adj,i)=>adj.forEach((j,d)=>{
+      if(j>=0 && j<i) return;
+      const dir=deltas[d],mid=add(cells[i],mul(dir,.5));
+      const off=[-dir[1]/2,dir[0]/2,0];
+      const child=parents[i]===j && j>=0 ? i : parents[j]===i ? j : -1;
+      const type=j<0 ? 'border' : patch[i]===patch[j] ? 'flat' : child<0 ? 'cut' :
+        bend[child]===-1 ? 'valley' : bend[child]===2 ? 'tuck' : 'ridge';
+      edges.push({a:sub(mid,off),b:add(mid,off),i,j,d,type,step:order.indexOf(child)+1,child});
     }));
-    const edges = [...seams.values()];
-    const fold = t => samplers.map(fn => fn(t*steps));
-    // Read the sign during motion. A fully tucked (180°) fold has zero
-    // signed sine in its final position, so the endpoint alone is ambiguous.
-    for (let step=0;step<steps;step++) {
-      const points = fold((step+.5)/steps);
-      const normals = faces.map(ids => normal(ids.map(i => points[i])));
-      for (const edge of edges) {
-        if (edge.type!=='flat') continue;
-        const {a,b,left,right} = edge;
-        const sine = dot(unit(sub(points[b],points[a])),cross(normals[right],normals[left]));
-        if (Math.abs(sine)>eps) Object.assign(edge,{type:sine>0?'valley':'ridge',step});
-      }
-    }
-    const bounds = [0,1].map(i => {
-      const coords = vertices.map(v => v[i]);
-      return [Math.min(...coords),Math.max(...coords)];
-    });
-    return {vertices,faces,edges,steps,fold,bounds,panels};
-  }
+    const hinges=order.map((_,k)=>edges.find(e=>e.step===k+1));
+    const rank=cells.map((_,id)=>order.indexOf(id));
+    const local=cells.map((p,i)=>i===root ? null : sub(p,cells[parents[i]]));
 
-  function compare(target,selection) {
-    function segments(net) {
-      const key = id => net.vertices[id].map(n => Math.round(n*1e5)).join(',');
-      return new Map(net.edges.filter(e => e.type==='ridge'||e.type==='valley').map(e =>
-        [[key(e.a),key(e.b)].sort().join('/'),e]));
+    // A rigid frame per panel permits separate vertices along cuts. Child
+    // frames rotate about the shared edge, never interpolate between meshes.
+    function pose(step){
+      const poses=[];
+      poses[root]={center:cells[root],axes:[[1,0,0],[0,1,0],[0,0,1]]};
+      for(const i of sequence.slice(1)){
+        const parent=poses[parents[i]],axis=parent.axes;
+        const dir=transform(axis,local[i]);
+        const angle=bend[i]*Math.PI/2*ease(clamp(step-rank[i],0,1));
+        const pivot=cross(axis[2],dir);
+        const axes=angle ? axis.map(v=>rotate(v,pivot,angle)) : axis;
+        const center=add(parent.center,mul(add(dir,transform(axes,local[i])),.5));
+        poses[i]={axes,center};
+      }
+      return poses.map(({center,axes},id)=>{
+        const [x,y,normal]=axes;
+        const u=mul(x,.5),v=mul(y,.5);
+        const corners=[sub(add(center,u),v),add(add(center,u),v),add(sub(center,u),v),sub(sub(center,u),v)];
+        return {center,corners,normal,id,tucked:bend[id]===2 && step>=rank[id]+1};
+      });
     }
-    const a = segments(target), b = segments(selection);
-    const matching = new Set(), opposite = new Set();
-    let shared = 0;
-    for (const [key,edge] of a) {
-      const other = b.get(key);
-      if (!other) continue;
-      shared++;
-      const set = edge.type === other.type ? matching : opposite;
-      set.add(edge);
-      set.add(other);
-    }
-    return {matching,opposite,samePositions:a.size===b.size && shared===a.size};
+    return {...plan,root,frames,sequence,patch,edges,hinges,pose,count:order.length};
   }
-  globalThis.FoldGeometry = {add,sub,mul,dot,cross,unit,mix,normal,clip,sheet,compare,eps};
+  globalThis.FoldGeometry={add,sub,dot,mul,cross,unit,transform,rotate,blend,ease,clamp,cells,neighbors,prepare};
 })();

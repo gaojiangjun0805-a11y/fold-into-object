@@ -1,124 +1,110 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-require('../geometry.js');
 require('../bank.js');
+require('../geometry.js');
 require('../models.js');
-const {sub,cross,dot,normal,compare} = FoldGeometry;
-const {items,sample,targets} = FoldModels;
-const key = p => p.map(n => Math.round(n*1e5)).join(',');
-const distance = (a,b) => Math.hypot(...sub(a,b));
-const near = (a,b,label) => assert.ok(Math.abs(a-b)<1e-6,label);
 
-// Trace the one boundary loop, suppressing subdivisions along straight sides.
-function outline(net) {
-  const boundary = net.edges.filter(e => e.type==='border');
-  const next = new Map(boundary.map(({a,b}) => [a,b]));
-  assert.equal(next.size,boundary.length);
-  const loop=[];
-  let id = boundary[0].a;
-  do {
-    loop.push(net.vertices[id]);
-    const previous=id;
-    id=next.get(id);
-    assert.ok(next.delete(previous));
-  } while (id!==boundary[0].a);
-  assert.equal(next.size,0,'No internal cuts, holes or disconnected pieces');
-  return loop.filter((p,i) => {
-    const u=sub(p,loop[(i+loop.length-1)%loop.length]),v=sub(loop[(i+1)%loop.length],p);
-    return Math.abs(u[0]*v[1]-u[1]*v[0])>1e-6;
-  }).map(key).sort();
-}
+const {cells, add, sub, mul, dot, cross, transform} = FoldGeometry;
+const key = p => p.map(x => Math.round(1e6 * x)).join(',');
+const same = (a,b) => Math.hypot(...sub(a,b)) < 1e-7;
+const outline = (m,type) => m.edges.filter(e => e.type === type).map(e => [e.a,e.b]);
 
-// A closed oriented shell uses every edge twice in opposite directions.
-// Split long edges at intermediate vertices before pairing the half-edges.
-function verifyShell(polygons) {
-  const points = new Map(polygons.flat().map(p => [key(p),p]));
-  const pairs = new Map();
-  let volume=0;
-  for (const poly of polygons) {
-    for (let j=1;j<poly.length-1;j++) volume+=dot(poly[0],cross(poly[j],poly[j+1]))/6;
-    poly.forEach((a,i) => {
-      const b=poly[(i+1)%poly.length], len=distance(a,b);
-      const line=[...points.values()].filter(p => Math.abs(distance(a,p)+distance(b,p)-len)<1e-7)
-        .sort((p,q) => distance(p,a)-distance(q,a)).map(key);
-      for (let k=1;k<line.length;k++) {
-        const from=line[k-1], to=line[k];
-        const name=[from,to].sort().join('/');
-        const directions=pairs.get(name) || [];
-        directions.push(from<to ? 1 : -1);
-        pairs.set(name,directions);
-      }
-    });
+test('one compact sheet, three distinct cuts and crease patterns', () => {
+  assert.deepEqual(FoldModels.map(m => m.id), ['chair','arch','plane']);
+  assert.equal(cells.length, 62);
+  for (const m of FoldModels) {
+    assert.deepEqual(m.pose(0).map(f => f.center), cells);
+    assert.deepEqual(outline(m,'border'), outline(FoldModels[0],'border'));
+    assert.equal(new Set(m.sequence).size, 62);
+    assert.equal(m.sequence.length, 62);
+    assert.ok(m.sequence.slice(1).every(i =>
+      m.edges.some(e => e.child === i && e.type !== 'cut' && e.j >= 0)));
+    assert.deepEqual(m.hinges.map(e => e.child), m.order);
+    assert.equal(new Set(m.order).size, m.bend.filter(Boolean).length);
+    assert.ok(m.hinges.slice(0,8).every(e => e.type === 'tuck'));
+    assert.equal(new Set(m.order.slice(0,8).map(i => m.parents[i])).size, 8);
+    for (const i of m.order.slice(0,8)) assert.ok(!m.parents.includes(i));
   }
-  assert.ok(Math.abs(volume)>1);
-  for (const [edge,directions] of pairs) assert.deepEqual(directions.sort(),[-1,1],edge);
-  assert.equal(points.size-pairs.size+polygons.length,2,'Closed solid without holes');
-  return [...points.keys()].sort().join('/');
-}
-
-const reference=outline(sample.net);
-const buildings=new Set(), diagrams=new Set();
-for (const {name,net} of [...items,sample]) {
-  test(name,() => {
-    assert.deepEqual(outline(net),reference);
-    const {vertices,edges,faces,panels,steps}=net;
-    assert.equal(vertices.length-edges.length+faces.length,1);
-    const flat=net.fold(0);
-    flat.forEach((p,i) => near(distance(p,[...vertices[i],0]),0,'Unfolded vertex'));
-    const area=faces.reduce((sum,f) => sum+f.reduce((s,id,i) =>
-      s+cross(flat[id],flat[f[(i+1)%f.length]])[2]/2,0),0);
-    near(area,841.614,'Area of the common blank');
-    assert.ok(['ridge','valley'].every(type => edges.some(e => e.type===type)));
-    for (let k=1;k<=steps*2;k++) {
-      const pts=net.fold(k/(steps*2));
-      faces.forEach((ids,i) => {
-        for (const a of ids) {
-          near(distance(panels[i].point(vertices[a],k/2),pts[a]),0,'Unbroken joint');
-          for (const b of ids) near(distance(pts[a],pts[b]),distance(flat[a],flat[b]),'Rigid panel');
-        }
-      });
-      for (const {a,left,right,type,step} of edges) {
-        if (step!==Math.floor(k/2) || k%2===0) continue;
-        const n=normal(faces[left].map(id => pts[id]));
-        const lifts=faces[right].map(id => dot(n,sub(pts[id],pts[a])));
-        assert.ok(type==='valley' ? Math.max(...lifts)>1e-7 : Math.min(...lifts)<-1e-7);
-      }
-    }
-    const final=net.fold(1);
-    const signatures=[];
-    for (const solid of ['center','stairs','left','right']) {
-      const polygons=faces.filter((_,i) => panels[i].solid===solid && !panels[i].hidden)
-        .map(ids => ids.map(id => final[id]));
-      signatures.push(verifyShell(polygons));
-    }
-    // Retracted gable folds must fit inside the exterior polygon.
-    let gable;
-    panels.forEach(({role,hidden},i) => {
-      if (role!=='gable') return;
-      if (!hidden) gable=faces[i].map(id => final[id]);
-      const n=normal(gable);
-      for (const id of faces[i]) gable.forEach((p,j) => {
-        const side=sub(gable[(j+1)%gable.length],p);
-        assert.ok(dot(cross(side,sub(final[id],p)),n)>-1e-6,'Tuck stays inside gable');
-      });
-    });
-    const shape=signatures.join('|');
-    const diagram=edges.filter(e => e.type==='ridge'||e.type==='valley')
-      .map(({a,b,type}) => [key(flat[a]),key(flat[b])].sort().join('/')+type).sort().join('|');
-    assert.ok(!buildings.has(shape) && !diagrams.has(diagram));
-    buildings.add(shape);
-    diagrams.add(diagram);
-  });
-}
-
-test('One answer for each of the five challenges',() => {
-  assert.equal(items.length,48);
-  assert.equal(new Set(targets).size,5);
-  for (const target of targets) {
-    const answers=items.filter(other => {
-      const diff=compare(target.net,other.net);
-      return diff.samePositions && !diff.opposite.size;
-    });
-    assert.deepEqual(answers,[target]);
+  for (const type of ['cut','ridge','valley']) {
+    const patterns = FoldModels.map(m => JSON.stringify(outline(m,type)));
+    assert.equal(new Set(patterns).size, 3);
+    assert.ok(patterns.every(s => s !== '[]'));
   }
 });
+
+// Build a reference surface from unit cubes independently of the crease data.
+function target(id) {
+  const cubes = [];
+  for (let x=0; x<5; x++) for (let y=0; y<6; y++) for (let z=0; z<3; z++) {
+    const chair = x<3 && y<3 && (z===0 || y===2 || (x!==1 && z===1));
+    const arch = y<2 && (x===0 || x===4 || (y===1 && z===2));
+    const plane = (z===0 && (x===2 || y===2 || (y===5 && (x===1 || x===3)))) ||
+                  (x===2 && y===5 && z===1);
+    if ({chair,arch,plane}[id]) cubes.push([x,y,z]);
+  }
+  const normals = [[1,0,0],[0,1,0],[0,0,1],[-1,0,0],[0,-1,0],[0,0,-1]];
+  const surface = [];
+  for (const c of cubes) for (const n of normals) {
+    if (cubes.some(q => same(q, add(c,n)))) continue;
+    surface.push(key([...add(add(c,[.5,.5,.5]),mul(n,.5)), ...n]));
+  }
+  return surface.sort();
+}
+
+// Separating axes for two zero-thickness unit squares. Edge contact is allowed.
+function overlap(p,q) {
+  const delta = sub(p.center,q.center);
+  if (dot(delta,delta) > 2+1e-7) return false;
+  const axes = t => [sub(t.corners[1],t.corners[0]),sub(t.corners[2],t.corners[1]),t.normal];
+  const a=axes(p), b=axes(q);
+  for (const n of [...a,...b,...a.slice(0,2).flatMap(u => b.slice(0,2).map(w => cross(u,w)))]) {
+    if (dot(n,n) < 1e-10) continue;
+    const width = .5*(Math.abs(dot(n,a[0]))+Math.abs(dot(n,a[1]))+
+                      Math.abs(dot(n,b[0]))+Math.abs(dot(n,b[1])));
+    const distance = Math.abs(dot(n,delta));
+    if (width>1e-7 ? distance>=width-1e-7 : distance>1e-7) return false;
+  }
+  return true;
+}
+
+for (const m of FoldModels) {
+  test(m.id + ' closes with exactly the expected exterior and no open seams', () => {
+    const shell = m.pose(m.count).filter(f => !f.tucked);
+    assert.equal(shell.length, 54);
+    const world = p => transform(m.frames,p);
+    const vertices = shell.flatMap(f => f.corners.map(world));
+    const origin = [0,1,2].map(d => Math.min(...vertices.map(v => v[d])));
+    const faces = shell.map(f => key([...sub(world(f.center),origin), ...world(f.normal)]));
+    assert.deepEqual(faces.sort(),target(m.id));
+    const edges = new Set();
+    for (const f of shell) for (let i=0; i<4; i++) {
+      edges.add(key(f.corners[i])+'|'+key(f.corners[(i+1)%4]));
+    }
+    assert.equal(edges.size, 4*shell.length);
+    for (const edge of edges) assert.ok(edges.has(edge.split('|').reverse().join('|')));
+    assert.equal(new Set(vertices.map(key)).size - edges.size/2 + shell.length, 2);
+  });
+
+  test(m.id + ' keeps hinges attached, flaps aligned and faces clear during folding', () => {
+    const joined = m.edges.filter(e => e.type!=='cut' && e.type!=='border');
+    for (let k=0; k<=m.count*12; k++) {
+      const pose = m.pose(k/12);
+      for (const {i,j,d} of joined) {
+        const a=pose[i].corners, b=pose[j].corners;
+        assert.ok(same(a[d],b[(d+3)%4]) && same(a[(d+1)%4],b[(d+2)%4]));
+      }
+      for (const f of pose) {
+        if (f.tucked) {
+          const parent = pose[m.parents[f.id]];
+          assert.ok(same(f.center,parent.center) && same(f.normal,mul(parent.normal,-1)));
+          continue;
+        }
+        for (let i=0; i<f.id; i++) {
+          if (!pose[i].tucked && overlap(f,pose[i])) {
+            assert.fail('Faces '+i+' and '+f.id+' intersect at step '+k/12);
+          }
+        }
+      }
+    }
+  });
+}

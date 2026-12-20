@@ -1,95 +1,77 @@
-(function () {
-  const G = FoldGeometry;
-  const rgb = hex => [1,3,5].map(i => parseInt(hex.slice(i,i+2),16)/255);
-  const css = c => 'rgb('+c.map(v => Math.round(v*255)).join(',')+')';
-  const ink = {border:'#364842',ridge:'#13627b',valley:'#ae481a'};
-  const tint = (net,i,{colored,white}) => white ? '#ffffff' : !colored ? '#fffaf0' :
-    ({step:'#dfbd8d',floor:'#94beb2',roof:'#d68a64',wall:'#f4dbad',gable:'#ffe9c6',joint:'#b9c9ba'})[net.panels[i].role];
-
-  function canvasFrame(canvas){
-    const w=canvas.clientWidth,h=canvas.clientHeight;
-    if(!w||!h) return null;
-    const ratio=Math.min(Math.max(devicePixelRatio||1,1.5),2);
-    if(canvas.width!==Math.round(w*ratio) || canvas.height!==Math.round(h*ratio)){
-      canvas.width=Math.round(w*ratio);
-      canvas.height=Math.round(h*ratio);
-    }
-    const ctx=canvas.getContext('2d');
-    ctx.setTransform(canvas.width/w,0,0,canvas.height/h,0,0);
-    ctx.clearRect(0,0,w,h);
-    return {ctx,w,h};
-  }
+(function(){
+  const {cells,add,sub,dot,mul,cross,unit,rotate,transform,clamp,ease,blend}=FoldGeometry;
+  const inks={cut:'#2d3d3a',border:'#253e38',ridge:'#136fa0',valley:'#ce592a',tuck:'#136fa0'};
+  const paper=['#e3f1ea','#d3e8de','#eaf4f0','#d6e5e6'];
+  const css=c=>'rgb('+c.map(v=>Math.round(255*v)).join(',')+')';
   function trace(ctx,points){
     ctx.moveTo(...points[0]);
     for(const p of points.slice(1)) ctx.lineTo(...p);
     ctx.closePath();
   }
-
-  function layout(w,h,net,rotation) {
-    const [[l,r],[b,t]]=net.bounds;
-    const tile=Math.min(w,h)<150;
-    const width=rotation%2 ? t-b : r-l, height=rotation%2 ? r-l : t-b;
-    const scale=Math.min(w/width,h/height)*(tile ? .95 : .91);
-    return {scale,cx:(l+r)/2,cy:(b+t)/2,tile};
+  const xy=([x,y])=>[x*60,540-y*60];
+  const node=(tag,attrs,body='')=>'<'+tag+' '+attrs+'>'+body+'</'+tag+'>';
+  const path=pts=>'M'+pts.map(p=>xy(p).join(' ')).join('L');
+  const letters='ABCDEFGHI';
+  function location(id){
+    const [x,y]=cells[id];
+    return letters[Math.floor(x)]+Math.ceil(9-y);
   }
-  function dash(type,tile) {
-    if (type === 'border') return [];
-    return type === 'ridge' ? (tile ? [3.4,1.6] : [10,4]) : (tile ? [1.05,1.55] : [2.5,3.5]);
+  function diagram(model,{numbers=false,plain=false,prefix='main',coords=true}={}){
+    const hatch=prefix+'-hatch';
+    let body='<defs><pattern id="'+hatch+'" width="8" height="8" patternUnits="userSpaceOnUse"><path d="M-1 1L1 -1M0 8L8 0M7 9L9 7" stroke="#b88f4e" stroke-width="1.35"/></pattern></defs>';
+    if(coords) for(let j=0;j<9;j++){
+      const label='font-size="14" fill="#72857e" font-family="monospace" text-anchor="middle"';
+      body+=node('text',label+' x="'+(j*60+30)+'" y="-11"',letters[j]);
+      body+=node('text',label+' x="-19" y="'+(j*60+35)+'"',j+1);
+    }
+    const colors=new Map();
+    cells.forEach((p,i)=>{
+      const [x,y]=xy(p),group=model.patch[i];
+      if(!colors.has(group))colors.set(group,colors.size%paper.length);
+      const tab=model.bend[i]===2;
+      const color=plain?'#fff':tab?'#fcecc9':paper[colors.get(group)];
+      const rect='x="'+(x-30)+'" y="'+(y-30)+'" width="60" height="60"';
+      body+=node('rect',rect+' fill="'+color+'" stroke="'+color+'" stroke-width=".7"');
+      if(tab && plain){
+        // Short vector lines keep the hatch crisp on an A4 print.
+        const lines=[];
+        for(let i=-28; i<=28; i+=4){
+          const v=30-Math.abs(i);
+          lines.push('M'+[x+i-v,y+i+v].join(' ')+'l'+[2*v,-2*v].join(' '));
+        }
+        body+=node('path','d="'+lines.join('')+'" stroke="#b88f4e" stroke-width="1.35"');
+      }else if(tab)body+=node('rect',rect+' fill="url(#'+hatch+')"');
+    });
+    // Cuts run to their true endpoints. Numbers sit beside, never on, a hinge.
+    for(const type of ['flat','ridge','tuck','valley','cut','border']){
+      if(type==='flat')continue;
+      const edges=model.edges.filter(e=>e.type===type);
+      const d=edges.map(e=>path([e.a,e.b])).join('');
+      const dash=type==='valley'?'3 4.5':type==='ridge'||type==='tuck'?'11 4':'none';
+      const width=type==='border'?3.1:type==='cut'?2.6:2.45;
+      body+=node('path','d="'+d+'" stroke="'+inks[type]+'" fill="none" stroke-width="'+width+'" stroke-dasharray="'+dash+'" stroke-linecap="'+(dash==='none'?'round':'butt')+'"');
+    }
+    if(numbers)for(const e of model.hinges){
+      const mid=mul(add(e.a,e.b),.5);
+      const [x,y]=xy(blend(mid,cells[e.child],.4));
+      body+=node('circle','cx="'+x+'" cy="'+y+'" r="10.2" fill="#fff"');
+      body+=node('text','x="'+x+'" y="'+(y+4.7)+'" text-anchor="middle" font-family="sans-serif" font-size="13.6" font-weight="bold" fill="'+inks[e.type]+'"',e.step);
+    }
+    return '<svg viewBox="'+(coords?'-38 -34 594 590':'-9 -9 558 558')+'" role="img" aria-label="裁切与折叠图" xmlns="http://www.w3.org/2000/svg">'+body+'<g class="now"></g></svg>';
   }
-  function drawNet(canvas,net,options={}) {
-    const {rotation=0,zoom=1,pan=[0,0],comparison} = options;
-    const frame = canvasFrame(canvas);
-    if (!frame) return;
-    const {ctx,w,h} = frame;
-    const {scale,cx,cy,tile} = layout(w,h,net,rotation);
-    ctx.save();
-    ctx.translate(w/2+pan[0],h/2+pan[1]);
-    ctx.rotate(-rotation*Math.PI/2);
-    const points = net.vertices.map(([u,v]) => [(u-cx)*scale*zoom,(cy-v)*scale*zoom]);
-    if (!comparison) {
-      net.faces.forEach((ids,i) => {
-        ctx.fillStyle = tint(net,i,options);
-        ctx.beginPath();
-        trace(ctx,ids.map(id => points[id]));
-        ctx.fill();
-      });
-    }
-    ctx.lineJoin = 'round';
-    for (const edge of net.edges) {
-      const {a,b,type} = edge;
-      if (type === 'border' || type === 'flat') continue;
-      const [ax,ay] = points[a], [bx,by] = points[b];
-      ctx.beginPath();
-      const reversed = comparison?.opposite.has(edge);
-      ctx.strokeStyle = comparison?.matching.has(edge) ? '#87938e' : comparison?.color || ink[type];
-      ctx.lineWidth = tile ? 1 : reversed ? 2.8 : 1.7;
-      // Separate coincident creases with conflicting assignments by two pixels.
-      if (reversed) {
-        const sign = (ax < bx || (ax === bx && ay < by) ? 1 : -1)*comparison.offset;
-        const length = Math.hypot(bx-ax,by-ay);
-        ctx.save();
-        ctx.translate(sign*(ay-by)/length,sign*(bx-ax)/length);
-      }
-      ctx.setLineDash(dash(type,tile));
-      ctx.moveTo(ax,ay);
-      ctx.lineTo(bx,by);
-      ctx.stroke();
-      if (reversed) ctx.restore();
-    }
-    ctx.beginPath();
-    ctx.setLineDash([]);
-    ctx.lineWidth = tile ? 1.05 : 1.85;
-    ctx.strokeStyle = ink.border;
-    ctx.lineCap='round';
-    for (const {a,b,type} of net.edges) {
-      if (type!=='border') continue;
-      ctx.moveTo(...points[a]);
-      ctx.lineTo(...points[b]);
-    }
-    ctx.stroke();
-    ctx.restore();
+  function mark(svg,edge){
+    if(!svg)return;
+    const group=svg.querySelector('.now');
+    const id=edge ? edge.step : 0;
+    if(group.dataset.step===String(id))return;
+    group.dataset.step=id;
+    if(!edge){group.innerHTML='';return;}
+    const [x,y]=xy(cells[edge.child]);
+    const d=path([edge.a,edge.b]);
+    group.innerHTML=node('rect','x="'+(x-29)+'" y="'+(y-29)+'" width="58" height="58" fill="#ffba23" fill-opacity=".36"')+
+      node('path','d="'+d+'" stroke="#ffca52" stroke-width="10" opacity=".9"')+
+      node('path','d="'+d+'" stroke="'+inks[edge.type]+'" stroke-width="4.5" stroke-dasharray="'+(edge.type==='valley'?'3 4.5':'11 4')+'"');
   }
-
   function createRaster(){
     const canvas=document.createElement('canvas');
     const gl=canvas.getContext('webgl',{alpha:true,antialias:true,preserveDrawingBuffer:true,premultipliedAlpha:false});
@@ -165,80 +147,115 @@
     ctx.drawImage(canvas,0,0,w,h);
   }
 
-  const initialPitch = .39, initialYaw = .59;
-  function drawModel(canvas,net,options={}) {
-    const {yaw=0,pitch=0,progress=1,rotation=0,zoom=1,pan=[0,0],flat=false} = options;
-    const frame = canvasFrame(canvas);
-    if (!frame) return;
-    const {ctx,w,h} = frame, base = layout(w,h,net,rotation);
-    const easing = progress*progress*(3-2*progress);
-    const az = yaw + initialYaw*easing - (rotation === 3 ? -1 : rotation)*Math.PI/2*(1-easing);
-    const el = pitch + Math.PI/2 + (initialPitch-Math.PI/2)*easing;
-    const right = [Math.cos(az),Math.sin(az),0];
-    const direction = [Math.sin(az)*Math.cos(el),-Math.cos(az)*Math.cos(el),Math.sin(el)];
-    const up = G.cross(direction,right);
-    const world = net.fold(progress);
-    const view = world.map(p => [G.dot(p,right),G.dot(p,up),G.dot(p,direction)]);
-    const bounds = [0,1,2].map(i => {
-      const values = view.map(p => p[i]);
-      const min = Math.min(...values), max = Math.max(...values);
-      return {center:(min+max)/2,span:max-min};
+  function frameOf(canvas,printSize){
+    const w=printSize||canvas.clientWidth,h=printSize||canvas.clientHeight;
+    if(!w||!h)return;
+    const ratio=clamp(window.devicePixelRatio||1,1.6,2);
+    if(canvas.width!==Math.round(w*ratio)||canvas.height!==Math.round(h*ratio)){
+      canvas.width=Math.round(w*ratio);
+      canvas.height=Math.round(h*ratio);
+    }
+    const ctx=canvas.getContext('2d');
+    ctx.setTransform(canvas.width/w,0,0,canvas.height/h,0,0);
+    ctx.clearRect(0,0,w,h);
+    return {ctx,w,h};
+  }
+
+  // Hide subdivisions between coplanar squares in the finished shell.
+  function outline(faces){
+    const found=new Map(),key=p=>p.map(v=>Math.round(v*1000)).join(',');
+    for(const {corners,normal,id} of faces){
+      corners.forEach((a,i)=>{
+        const b=corners[(i+1)%4];
+        const k=[key(a),key(b)].sort().join('/');
+        const edge=found.get(k);
+        if(!edge)found.set(k,{a,b,normal,left:id});
+        else if(dot(normal,edge.normal)>.99999)found.delete(k);
+        else edge.right=id;
+      });
+    }
+    return [...found.values()];
+  }
+
+  function modelView(canvas,m,step,{yaw=0,pitch=0,white=true,zoom=1}={},printSize){
+    const frame=frameOf(canvas,printSize);
+    if(!frame)return;
+    const {w,h,ctx}=frame, progress=step/m.count;
+    const done=step>=m.count;
+    const faces=m.pose(step).filter(f=>!f.tucked);
+    const tilt=ease(clamp(progress*2.6,0,1)),align=ease(clamp((progress-.23)/.77,0,1));
+    const az=yaw+(m.id==='plane'?-.62:.59)*tilt;
+    const el=pitch+Math.PI/2+((m.id==='plane'?.7:.46)-Math.PI/2)*tilt;
+    const right=[Math.cos(az),Math.sin(az),0];
+    const eye=[Math.sin(az)*Math.cos(el),-Math.cos(az)*Math.cos(el),Math.sin(el)];
+    const up=cross(eye,right);
+    // The solved root orientations are 180° turns around a coordinate axis.
+    const axis=m.frames.find((v,i)=>v[i]===1);
+    const world=p=>done?transform(m.frames,p):rotate(p,axis,Math.PI*align);
+    const view=p=>[dot(p,right),dot(p,up),dot(p,eye)];
+    const toCamera=p=>view(world(p));
+    const pts=faces.flatMap(f=>f.corners.map(toCamera));
+    const bounds=[0,1,2].map(i=>{
+      const values=pts.map(p=>p[i]),min=Math.min(...values),max=Math.max(...values);
+      return {mid:(min+max)/2,size:max-min};
     });
-    const [x,y,z] = bounds;
-    const scale = zoom*(flat ? base.scale : Math.min(.91*w/x.span,(.91-.04*easing)*h/y.span));
-    const points = view.map(([u,v,d]) => [
-      w/2+(u-x.center)*scale+pan[0], h/2-(v-y.center)*scale+pan[1], (z.center-d)/(z.span+1)
-    ]);
-    if (progress > .55 && el>0 && el<1.45) {
+    const [x,y,z]=bounds;
+    const scale=zoom*Math.min(w*.82/x.size,h*.78/y.size);
+    const px=([a,b,c])=>[w/2+(a-x.mid)*scale,h*.485-(b-y.mid)*scale,(z.mid-c)/(z.size+1)];
+    const point=p=>px(toCamera(p));
+    if(done && el>.05 && el<1.52){
+      const base=Math.min(...faces.flatMap(f=>f.corners.map(p=>world(p)[2])));
       ctx.save();
-      ctx.translate(w/2,h/2+y.span*scale*.45);
-      ctx.scale(Math.max(1,x.span*scale*.56),h*.1);
-      const shadow = ctx.createRadialGradient(0,0,0,0,0,1);
-      shadow.addColorStop(0,'rgba(46,45,34,'+(.38*(progress-.55))+')');
-      shadow.addColorStop(1,'rgba(46,45,34,0)');
-      ctx.fillStyle = shadow;
-      ctx.fillRect(-1,-1,2,2);
+      ctx.filter='blur('+Math.min(24,scale*.2)+'px)';
+      ctx.beginPath();
+      for(const face of faces)if(world(face.normal)[2]<-.9){
+        trace(ctx,face.corners.map(p=>{
+          const [a,b]=world(p);
+          return px(view([a+.08,b-.04,base])).slice(0,2);
+        }));
+      }
+      ctx.fillStyle='rgba(31,51,43,.24)';
+      ctx.fill();
       ctx.restore();
     }
-    const light = G.unit([-.62,.93,.6]);
-    const polys = net.faces.map((ids,i) => {
-      const normal = G.normal(ids.map(id => view[id]));
-      const lit = G.dot(light,normal)*(normal[2]<0 ? -1 : 1);
-      const color = rgb(tint(net,i,options));
-      const shade = G.mix(color,[.15,.22,.26],(.38-.37*lit)*Math.min(1,progress*5));
-      return {id:i,points:ids.map(id => points[id]),c:shade,depth:ids.reduce((v,id) => v+points[id][2],0)/ids.length};
+    const light=unit([-.72,1,.52]);
+    const active=!done&&step>0 ? m.hinges[Math.ceil(step)-1] : null;
+    const polys=faces.map(f=>{
+      const normal=toCamera(f.normal);
+      const lit=dot(normal,light)*(normal[2]<0?-1:1);
+      const shade=clamp(.33-.44*lit,.012,.69);
+      const base=white?[1,.999,.977]:[.68,.87,.79];
+      const c=blend(base,[.12,.22,.24],shade);
+      const points=f.corners.map(point);
+      return {id:f.id,points,c,depth:points.reduce((s,p)=>s+p[2],0)/4};
     });
-    const lines = [];
-    if (progress===1) {
-      // Fully tucked layers are coplanar with their exterior faces.
-      // Render the exterior polygons once to avoid depth-buffer flicker.
-      const shell = polys.filter(p => !net.panels[p.id].hidden);
-      for (const {points:corners,id} of shell) {
-        corners.forEach((p,i) => {
-          const offset=[0,0,-.0007];
-          lines.push({left:id,a:G.add(p,offset),b:G.add(corners[(i+1)%corners.length],offset),c:[.35,.37,.37]});
-        });
+    const lines=[];
+    function stroke(a,b,c,left,right,thick=false){
+      const start=point(a),end=point(b);
+      const dx=end[0]-start[0],dy=end[1]-start[1],len=Math.hypot(dx,dy)||1;
+      for(const k of thick?[-1.3,-.7,0,.7,1.3]:[-.27,.27]){
+        const off=[-dy*k/len,dx*k/len,-.00055];
+        lines.push({a:add(start,off),b:add(end,off),c,left,right});
       }
-      paintRaster(frame,shell,lines);
-      return;
     }
-    for (const {a,b,type,step,left,right} of net.edges) {
-      if (type==='flat') continue;
-      const start = points[a], end = points[b];
-      const delta = G.sub(end,start), len = Math.hypot(...delta.slice(0,2));
-      const active = !flat && progress < 1 && step === Math.floor(progress*net.steps);
-      const c = active ? rgb(ink[type]) :
-        G.mix(rgb(ink[type]),type === 'border' ? [.26,.32,.34] : [.48,.53,.54],easing);
-      const [stroke,gap] = progress < .76 ? dash(type,false) : [];
-      const at = (t,k) => G.add(G.mix(start,end,t),[-k*delta[1]/len,k*delta[0]/len,-.0003]);
-      for (let i=0; i<len; i+=stroke ? stroke+gap : len) {
-        for (const offset of active ? [-1,0,1] : [0]) {
-          lines.push({left,right,a:at(i/len,offset),b:at(stroke ? Math.min(1,(i+stroke)/len) : 1,offset),c});
+    if(done){
+      for(const e of outline(faces))stroke(e.a,e.b,[.31,.38,.37],e.left,e.right);
+    }else{
+      const lookup=new Map(faces.map(f=>[f.id,f]));
+      for(const e of m.edges){
+        if(e.type==='flat')continue;
+        for(const i of [e.i,e.j]){
+          const face=lookup.get(i);
+          if(!face)continue;
+          const d=i===e.i?e.d:(e.d+2)%4;
+          const hot=e===active;
+          const c=hot?[.95,.44,.05]:e.type==='cut'||e.type==='border'?[.18,.27,.25]:
+            e.type==='valley'?[.78,.32,.13]:[.10,.42,.56];
+          stroke(face.corners[d],face.corners[(d+1)%4],c,i,undefined,hot);
         }
       }
     }
     paintRaster(frame,polys,lines);
   }
-
-  globalThis.FoldView = {drawNet,drawModel,initialPitch,initialYaw,ink};
+  globalThis.FoldView={modelView,diagram,mark,location};
 })();
