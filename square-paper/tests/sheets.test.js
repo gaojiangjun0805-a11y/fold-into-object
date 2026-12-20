@@ -3,96 +3,122 @@ const assert = require('node:assert/strict');
 require('../geometry.js');
 require('../bank.js');
 require('../models.js');
-
-const {items,targets,sample} = FoldModels;
-const {sub,dot,cross,mix,normal,compare} = FoldGeometry;
-const distance = (p,q) => Math.hypot(...sub(p,q));
+const {sub,cross,dot,normal,compare} = FoldGeometry;
+const {items,sample,targets} = FoldModels;
+const key = p => p.map(n => Math.round(n*1e5)).join(',');
+const distance = (a,b) => Math.hypot(...sub(a,b));
 const near = (a,b,label) => assert.ok(Math.abs(a-b)<1e-6,label);
 
-// A chord must never pass through the interior of another panel.
-function checkCrossings({faces,edges},points) {
-  const normals = faces.map(ids => normal(ids.map(id => points[id])));
-  for (const {a,b} of edges) {
-    for (const [i,face] of faces.entries()) {
-      if (face.includes(a) || face.includes(b)) continue;
-      const n = normals[i], origin = points[face[0]];
-      const d1 = dot(n,sub(points[a],origin)), d2 = dot(n,sub(points[b],origin));
-      if (d1*d2 >= 0 || Math.min(Math.abs(d1),Math.abs(d2)) < 1e-6) continue;
-      const p = mix(points[a],points[b],d1/(d1-d2));
-      const inside = face.every((u,j) => {
-        const v = face[(j+1)%face.length];
-        return dot(n,cross(sub(points[v],points[u]),sub(p,points[u]))) > 1e-6;
-      });
-      assert.ok(!inside,'Edge crosses another face');
-    }
-  }
+// Trace the one boundary loop, suppressing subdivisions along straight sides.
+function outline(net) {
+  const boundary = net.edges.filter(e => e.type==='border');
+  const next = new Map(boundary.map(({a,b}) => [a,b]));
+  assert.equal(next.size,boundary.length);
+  const loop=[];
+  let id = boundary[0].a;
+  do {
+    loop.push(net.vertices[id]);
+    const previous=id;
+    id=next.get(id);
+    assert.ok(next.delete(previous));
+  } while (id!==boundary[0].a);
+  assert.equal(next.size,0,'No internal cuts, holes or disconnected pieces');
+  return loop.filter((p,i) => {
+    const u=sub(p,loop[(i+loop.length-1)%loop.length]),v=sub(loop[(i+1)%loop.length],p);
+    return Math.abs(u[0]*v[1]-u[1]*v[0])>1e-6;
+  }).map(key).sort();
 }
 
+// A closed oriented shell uses every edge twice in opposite directions.
+// Split long edges at intermediate vertices before pairing the half-edges.
+function verifyShell(polygons) {
+  const points = new Map(polygons.flat().map(p => [key(p),p]));
+  const pairs = new Map();
+  let volume=0;
+  for (const poly of polygons) {
+    for (let j=1;j<poly.length-1;j++) volume+=dot(poly[0],cross(poly[j],poly[j+1]))/6;
+    poly.forEach((a,i) => {
+      const b=poly[(i+1)%poly.length], len=distance(a,b);
+      const line=[...points.values()].filter(p => Math.abs(distance(a,p)+distance(b,p)-len)<1e-7)
+        .sort((p,q) => distance(p,a)-distance(q,a)).map(key);
+      for (let k=1;k<line.length;k++) {
+        const from=line[k-1], to=line[k];
+        const name=[from,to].sort().join('/');
+        const directions=pairs.get(name) || [];
+        directions.push(from<to ? 1 : -1);
+        pairs.set(name,directions);
+      }
+    });
+  }
+  assert.ok(Math.abs(volume)>1);
+  for (const [edge,directions] of pairs) assert.deepEqual(directions.sort(),[-1,1],edge);
+  assert.equal(points.size-pairs.size+polygons.length,2,'Closed solid without holes');
+  return [...points.keys()].sort().join('/');
+}
+
+const reference=outline(sample.net);
+const buildings=new Set(), diagrams=new Set();
 for (const {name,net} of [...items,sample]) {
   test(name,() => {
-    const {edges,vertices,faces} = net;
-    const flat = net.fold(0);
-    vertices.forEach((p,i) => {
-      assert.ok(p.every(x => x >= -1e-6 && x <= 100+1e-6));
-      near(distance([...p,0],flat[i]),0,'Unfolded vertex');
-    });
-    let perimeter = 0;
-    for (const {type,a,b} of edges) {
-      if (type !== 'border') continue;
-      const p = vertices[a], q = vertices[b];
-      assert.ok(p.some((x,i) => Math.abs(x-q[i])<1e-6 && Math.min(Math.abs(x),Math.abs(100-x))<1e-6));
-      perimeter += distance(p,q);
-    }
-    near(perimeter,400,'Square perimeter');
-    const area = faces.reduce((sum,ids) => sum + ids.reduce((acc,id,i) =>
-      acc + cross(flat[id],flat[ids[(i+1)%ids.length]])[2]/2,0),0);
-    near(area,10000,'Square area');
+    assert.deepEqual(outline(net),reference);
+    const {vertices,edges,faces,panels,steps}=net;
     assert.equal(vertices.length-edges.length+faces.length,1);
+    const flat=net.fold(0);
+    flat.forEach((p,i) => near(distance(p,[...vertices[i],0]),0,'Unfolded vertex'));
+    const area=faces.reduce((sum,f) => sum+f.reduce((s,id,i) =>
+      s+cross(flat[id],flat[f[(i+1)%f.length]])[2]/2,0),0);
+    near(area,841.614,'Area of the common blank');
     assert.ok(['ridge','valley'].every(type => edges.some(e => e.type===type)));
-
-    for (let step=1; step<=2*net.steps; step++) {
-      const points = net.fold(step/(2*net.steps));
-      for (const ids of faces) {
-        for (const a of ids) for (const b of ids) {
-          near(distance(points[a],points[b]),distance(flat[a],flat[b]),'Rigid panel');
+    for (let k=1;k<=steps*2;k++) {
+      const pts=net.fold(k/(steps*2));
+      faces.forEach((ids,i) => {
+        for (const a of ids) {
+          near(distance(panels[i].point(vertices[a],k/2),pts[a]),0,'Unbroken joint');
+          for (const b of ids) near(distance(pts[a],pts[b]),distance(flat[a],flat[b]),'Rigid panel');
         }
-      }
-      if (!net.linked) checkCrossings(net,points);
-      for (const {a,b,left,right,type} of edges) {
-        if (type==='border') continue;
-        const n = normal(faces[left].map(id => points[id]));
-        const other = faces[right].find(id => id !== a && id !== b);
-        const lift = dot(n,sub(points[other],points[a]));
-        if (step===2*net.steps || Math.abs(lift)>1e-6) {
-          assert.ok(type==='valley' ? lift>0 : lift<0,'Fold direction agrees with the diagram');
-        }
+      });
+      for (const {a,left,right,type,step} of edges) {
+        if (step!==Math.floor(k/2) || k%2===0) continue;
+        const n=normal(faces[left].map(id => pts[id]));
+        const lifts=faces[right].map(id => dot(n,sub(pts[id],pts[a])));
+        assert.ok(type==='valley' ? Math.max(...lifts)>1e-7 : Math.min(...lifts)<-1e-7);
       }
     }
+    const final=net.fold(1);
+    const signatures=[];
+    for (const solid of ['center','stairs','left','right']) {
+      const polygons=faces.filter((_,i) => panels[i].solid===solid && !panels[i].hidden)
+        .map(ids => ids.map(id => final[id]));
+      signatures.push(verifyShell(polygons));
+    }
+    // Retracted gable folds must fit inside the exterior polygon.
+    let gable;
+    panels.forEach(({role,hidden},i) => {
+      if (role!=='gable') return;
+      if (!hidden) gable=faces[i].map(id => final[id]);
+      const n=normal(gable);
+      for (const id of faces[i]) gable.forEach((p,j) => {
+        const side=sub(gable[(j+1)%gable.length],p);
+        assert.ok(dot(cross(side,sub(final[id],p)),n)>-1e-6,'Tuck stays inside gable');
+      });
+    });
+    const shape=signatures.join('|');
+    const diagram=edges.filter(e => e.type==='ridge'||e.type==='valley')
+      .map(({a,b,type}) => [key(flat[a]),key(flat[b])].sort().join('/')+type).sort().join('|');
+    assert.ok(!buildings.has(shape) && !diagrams.has(diagram));
+    buildings.add(shape);
+    diagrams.add(diagram);
   });
 }
 
-test('One distinct folded shape per diagram and one answer per group',() => {
+test('One answer for each of the five challenges',() => {
   assert.equal(items.length,48);
   assert.equal(new Set(targets).size,5);
-  assert.ok(targets.every(t => items.includes(t)));
-  // Pairwise distances are invariant under all rotations and reflections.
-  const seen = new Set();
-  for (const {net} of [...items,sample]) {
-    const p = net.fold(1);
-    const key = p.flatMap((a,i) => p.slice(i+1).map(b => distance(a,b).toFixed(5))).sort().join();
-    assert.ok(!seen.has(key));
-    seen.add(key);
-    const answers = items.filter(other => {
-      const diff = compare(net,other.net);
+  for (const target of targets) {
+    const answers=items.filter(other => {
+      const diff=compare(target.net,other.net);
       return diff.samePositions && !diff.opposite.size;
     });
-    assert.equal(answers.length,net===sample.net ? 0 : 1);
+    assert.deepEqual(answers,[target]);
   }
-});
-
-test('Matching positions with four opposite creases',() => {
-  const other = items.find(m => m.name==='对折花托');
-  const diff = compare(targets[0].net,other.net);
-  assert.ok(diff.samePositions);
-  assert.equal(diff.opposite.size/2,4);
 });

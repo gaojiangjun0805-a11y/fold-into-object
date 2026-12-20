@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f6f2e8">
   <title>折面成物 · S14 程序题</title>
-  <link rel="stylesheet" href="styles.css?v=square-paper">
-  <script defer src="geometry.js?v=square-paper"></script>
-<script defer src="bank.js?v=square-paper"></script>
-<script defer src="models.js?v=square-paper"></script>
-<script defer src="view.js?v=square-paper"></script>
-<script defer src="game.js?v=square-paper"></script>
+  <link rel="stylesheet" href="styles.css?v=buildings-1">
+  <script defer src="geometry.js?v=buildings-1"></script>
+  <script defer src="bank.js?v=buildings-1"></script>
+  <script defer src="models.js?v=buildings-1"></script>
+  <script defer src="view.js?v=buildings-1"></script>
+  <script defer src="game.js?v=buildings-1"></script>
 </head>
 <body>
   <header class="site-head">
@@ -23,9 +23,9 @@
     <section class="intro" aria-labelledby="title">
       <div>
         <h1 id="title">折面成物<span aria-hidden="true">.</span></h1>
-        <p>同一张正方形纸 <span aria-hidden="true">·</span> <span id="board-count">49 张</span></p>
+        <p>同一张异形底板 <span aria-hidden="true">·</span> <span id="board-count">49 张</span></p>
       </div>
-      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px"><a href="../challenge.html?v=square-paper" style="padding:8px 12px;border-radius:7px;background:#285c4b;color:white;text-decoration:none;font-weight:700">开始挑战 · 五组对抗</a><button type="button" class="small-button paper-toggle" data-paper-color aria-pressed="false">上色</button></div>
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px"><a href="../challenge.html?v=buildings-1" style="padding:8px 12px;border-radius:7px;background:#285c4b;color:white;text-decoration:none;font-weight:700">开始挑战 · 五组对抗</a><button type="button" class="small-button paper-toggle" data-paper-color aria-pressed="false">上色</button></div>
     </section>
     <section class="board" aria-label="展开图总览">
       <div class="board-grid" id="board-grid"></div>
@@ -71,7 +71,7 @@
         <div class="fold-tools">
           <div class="step-controls" aria-label="逐步折叠">
             <button class="small-button" id="prev-step" type="button" title="上一步" aria-label="上一步" disabled>−</button>
-            <span id="fold-step">0 / 3 步</span>
+            <span id="fold-step">0 / 14 步</span>
             <button class="small-button" id="next-step" type="button" title="下一步" aria-label="下一步">+</button>
           </div>
           <button class="small-button" id="reset-view" type="button" disabled>复位视角</button>
@@ -98,9 +98,9 @@
     <div class="dialog-head"><h2>折痕说明与样题</h2><form method="dialog"><button class="arrow-button" aria-label="关闭" value="close">×</button></form></div>
     <div class="help-body">
       <p>双击展开图打开大图，触屏轻点即可。拖动转动纸面，用滚轮、双指捏合或「＋」「－」缩放。按住 Shift 拖动可以平移。</p>
-      <p>所有题都用同样大小的正方形纸。正面朝上，蓝色长虚线向上凸起（山折），橙色短虚线向下凹进（谷折）。</p>
-      <p>独立的折痕会依次高亮。折痕在纸内相交时，多条折痕会联动。用「＋」「−」分步查看，或拖动进度条。</p>
-      <button class="outline-button" id="open-sample" type="button">打开纸山谷样题</button>
+      <p>所有题都用同一张异形底板，外轮廓完全一致。正面朝上，蓝色长虚线向上凸起（山折），橙色短虚线向下凹进（谷折）。</p>
+      <p>先把余纸折到内侧，再围合主楼和两翼。每一步会同时带动一组折痕。用「＋」「−」分步查看，或拖动进度条。</p>
+      <button class="outline-button" id="open-sample" type="button">打开双坡小屋样题</button>
     </div>
   </dialog>
 </body>

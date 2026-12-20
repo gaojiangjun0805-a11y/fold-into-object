@@ -6,7 +6,7 @@
   const viewer=els.viewer;
   const netCanvas=els['net-canvas'];
   const allSheets=[...questions,sample];
-  const stepDuration=390;
+  const stepDuration=520;
   const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
   const foldCanvas=els['fold-canvas'];
   const scrub=els['fold-range'];
@@ -79,7 +79,7 @@
     scrub.value=String(progress===1?1000:Math.min(999,Math.round(progress*1000)));
     scrub.setAttribute('aria-valuetext',percent+'%');
     els['fold-percent'].textContent=percent+'%';
-    els['fold-step'].textContent=step+' / '+steps+' 步';
+    els['fold-step'].textContent=step+' / '+steps+' 步　'+(step ? current.net.stages[step-1] : '异形底板');
     els['prev-step'].disabled=progress===0;
     els['next-step'].disabled=resultVisible;
     els['play-fold'].textContent=frame?'暂停':progress===1?'重播折叠':progress>0?'继续播放':'播放折叠';
@@ -88,7 +88,7 @@
     foldCanvas.classList.toggle('can-orbit',progress>0);
     if(resultVisible&&result.hidden){
       els['model-name'].textContent=current.name;
-      els['model-clue'].textContent=current.net.linked ? '多条折痕联动，分步观察它们如何同时起伏。' : '沿 '+steps+' 条折痕依次折起。';
+      els['model-clue'].textContent='主楼与两翼已合拢。拖动查看屋脊、山墙和底面。';
       foldCanvas.setAttribute('aria-label',current.name+'，折叠完成的立体模型');
     }else if(!resultVisible&&!result.hidden){
       foldCanvas.setAttribute('aria-label','从展开图折成立体模型的动画');
