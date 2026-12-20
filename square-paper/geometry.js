@@ -10,11 +10,6 @@
   const clamp=(x,l,h)=>Math.min(h,Math.max(l,x));
   const transform=(axes,p)=>p.reduce((q,v,i)=>add(q,mul(axes[i],v)),[0,0,0]);
 
-  function rotate(p,n,angle){
-    const c=Math.cos(angle),s=Math.sin(angle);
-    return add(add(mul(p,c),mul(cross(n,p),s)),mul(n,dot(n,p)*(1-c)));
-  }
-
   const cells=[];
   FoldBank.rows.forEach((row,y)=>[...row].forEach((v,x)=>{
     if(v==='#') cells.push([x+.5,FoldBank.rows.length-y-.5,0]);
@@ -48,30 +43,43 @@
     }));
     const hinges=order.map((_,k)=>edges.find(e=>e.step===k+1));
     const rank=cells.map((_,id)=>order.indexOf(id));
-    const local=cells.map((p,i)=>i===root ? null : sub(p,cells[parents[i]]));
-
-    // A rigid frame per panel permits separate vertices along cuts. Child
-    // frames rotate about the shared edge, never interpolate between meshes.
+    // A child is one unit along either local X or local Y. The other axis
+    // is the hinge, so a fold only rotates that unit vector and the normal.
+    const joints=sequence.slice(1).map(i=>{
+      const parent=parents[i];
+      const [dx,dy]=sub(cells[i],cells[parent]);
+      return {i,parent,axis:dx?0:1,sign:dx||dy};
+    });
+    const combine=(p,a,q,b)=>[
+      p[0]*a+q[0]*b,p[1]*a+q[1]*b,p[2]*a+q[2]*b
+    ];
     function pose(step){
       const poses=[];
       poses[root]={center:cells[root],axes:[[1,0,0],[0,1,0],[0,0,1]]};
-      for(const i of sequence.slice(1)){
-        const parent=poses[parents[i]],axis=parent.axes;
-        const dir=transform(axis,local[i]);
-        const angle=bend[i]*Math.PI/2*ease(clamp(step-rank[i],0,1));
-        const pivot=cross(axis[2],dir);
-        const axes=angle ? axis.map(v=>rotate(v,pivot,angle)) : axis;
-        const center=add(parent.center,mul(add(dir,transform(axes,local[i])),.5));
+      for(const {i,parent,axis,sign} of joints){
+        const base=poses[parent],dir=base.axes[axis],normal=base.axes[2];
+        let axes=base.axes;
+        if(bend[i] && step>rank[i]){
+          const fraction=clamp(step-rank[i],0,1);
+          const angle=Math.PI/2*ease(fraction);
+          const c=fraction===1?0:Math.cos(angle);
+          const s=sign*bend[i]*Math.sin(angle);
+          axes=base.axes.slice();
+          axes[axis]=combine(dir,c,normal,-s);
+          axes[2]=combine(dir,s,normal,c);
+        }
+        const half=sign*.5;
+        const center=add(base.center,combine(dir,half,axes[axis],half));
         poses[i]={axes,center};
       }
       return poses.map(({center,axes},id)=>{
         const [x,y,normal]=axes;
-        const u=mul(x,.5),v=mul(y,.5);
-        const corners=[sub(add(center,u),v),add(add(center,u),v),add(sub(center,u),v),sub(sub(center,u),v)];
+        const u=combine(x,.5,y,-.5),v=combine(x,.5,y,.5);
+        const corners=[add(center,u),add(center,v),sub(center,u),sub(center,v)];
         return {center,corners,normal,id};
       });
     }
     return {...plan,root,frames,sequence,patch,edges,hinges,pose,count:order.length};
   }
-  globalThis.FoldGeometry={add,sub,dot,mul,cross,unit,transform,rotate,blend,ease,clamp,cells,neighbors,prepare};
+  globalThis.FoldGeometry={add,sub,dot,mul,cross,unit,transform,blend,ease,clamp,cells,neighbors,prepare};
 })();

@@ -10,20 +10,26 @@
   let grid=false,selectedCell=-1;
   const camera={};
   const pointers=new Map();
-  const hashIndex=()=>Math.max(0,models.findIndex(m=>'#'+m.id===location.hash));
+  function route(){
+    const id=location.hash.replace(/^#(quiz-)?/,'');
+    const i=models.findIndex(m=>m.id===id);
+    if(i<0)overview();
+    else show(i,location.hash.startsWith('#quiz-'));
+  }
 
   function printPage(){
+    const printModel=$('detail').hidden?models[index]:model;
     const h=document.createElement('h1');
-    h.textContent='折面成物　'+number(index+1)+' / 03　'+model.name;
-    $('paper').replaceChildren(h,document.querySelector('.legend').cloneNode(true));
-    $('paper').insertAdjacentHTML('beforeend',V.diagram(model,{numbers:true,plain:true})+
+    h.textContent='折面成物　'+number(index+1)+' / '+models.length+'　'+printModel.name;
+    $('paper').replaceChildren(h,document.querySelector('#pattern .legend').cloneNode(true));
+    $('paper').insertAdjacentHTML('beforeend',V.diagram(printModel,{numbers:true,plain:true})+
       '<div class="steps"><div>'+
       '<p>① 图案朝上，沿黑色实线裁外轮廓和内部切口。剪到线端就停。</p>'+
       '<p>② 按数字顺序，折动虚线旁标有该数字的一侧。保留全部 62 格，每格各占一处外表面。</p>'+
       '<p>③ 蓝色长虚线山折 90°，橙色短虚线谷折 90°。向你凸起的是山折，向里凹下的是谷折。</p>'+
       '<p>④ 参照右图合拢各面，用透明胶带固定接缝。</p>'+
       '</div><canvas></canvas></div>');
-    V.modelView($('paper').querySelector('canvas'),model,model.count,{},480);
+    V.modelView($('paper').querySelector('canvas'),printModel,printModel.count,{},480);
   }
   function showNet(){
     $('net').innerHTML=V.diagram(model,{numbers,grid,selected:selectedCell});
@@ -33,6 +39,7 @@
     $('numbers').textContent=numbers?'隐藏折序':'显示折序';
   }
   function draw(){
+    if(!model||$('detail').hidden)return;
     V.modelView(canvas,model,step,{...camera,white,grid:grid&&!quiz,selected:selectedCell});
   }
   function sync(){
@@ -112,7 +119,7 @@
   };
   $('print').onclick=()=>{stop();sync();printPage();window.print();};
   window.addEventListener('beforeprint',printPage);
-  $('help').onclick=()=>{stop();sync();$('guide').showModal();};
+  $('help').onclick=()=>{if($('detail').hidden)gallery.pause();else{stop();sync();}$('guide').showModal();};
 
   // Aim at the selected square from outside. Check several rays so that
   // recesses and the faces between the posts can be seen, too.
@@ -182,15 +189,16 @@
     else playTo(match.step,820);
   };
 
-  // A quiz uses the very same three plans. Choosing a diagram never changes
-  // which mesh is shown until the answer has been checked.
+  // Keep the current model and sample two different distractors.
   function newQuestion(){
     submitted=false;selected=null;
     $('check').disabled=true;
     $('verify').hidden=$('retry').hidden=true;
     $('verdict').textContent='选择一张图，放大后再确认答案。';
     $('options').replaceChildren();
-    choices=[...models];
+    const others=models.filter(m=>m!==model);
+    choices=[model];
+    while(choices.length<3)choices.push(others.splice(Math.floor(Math.random()*others.length),1)[0]);
     for(let i=2;i>0;i--){
       const j=Math.floor(Math.random()*(i+1));
       [choices[i],choices[j]]=[choices[j],choices[i]];
@@ -224,13 +232,24 @@
   };
   $('verify').onclick=()=>{show(index,false);$('play').click();};
   $('retry').onclick=newQuestion;
-  const dots=models.map((m,i)=>{
-    const b=document.createElement('button');
-    b.setAttribute('aria-label','第 '+(i+1)+' 张');
-    b.onclick=()=>show(i,quiz);
-    $('dots').append(b);return b;
-  });
+  models.forEach((m,i)=>$('jump').add(new Option(number(i+1),number(i+1))));
+  $('jump').onchange=()=>show(Number($('jump').value)-1,quiz);
+  const gallery=FoldGallery.create(models,i=>show(i,false));
+  function overview(){
+    stop();
+    $('detail').hidden=$('print').hidden=true;
+    $('gallery').hidden=$('book').hidden=false;
+    $('overview').setAttribute('aria-pressed',true);
+    for(const id of ['browse','quiz'])$(id).setAttribute('aria-pressed',false);
+    history.replaceState(null,'','#all');
+    gallery.enter();
+  }
+  $('overview').onclick=overview;
   function show(next,challenge){
+    gallery.leave();
+    $('gallery').hidden=$('book').hidden=true;
+    $('detail').hidden=false;
+    $('overview').setAttribute('aria-pressed',false);
     stop();
     quiz=challenge;
     index=(next+models.length)%models.length;
@@ -240,15 +259,15 @@
     }
     selectedCell=-1;
     step=model.count;
-    dots.forEach((b,i)=>{if(i===index)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
-    $('counter').textContent=number(index+1)+' / 03';
+    $('jump').value=number(index+1);
+    $('counter').textContent=number(index+1)+' / '+models.length;
     $('name').textContent=quiz?'猜折法':model.name;
     $('hint').textContent=quiz?'旋转模型，再选出对应的展开图。':model.hint;
     $('browse').setAttribute('aria-pressed',!quiz);
     $('quiz').setAttribute('aria-pressed',quiz);
     $('choices').hidden=!quiz;
     $('pattern').hidden=$('playback').hidden=$('print').hidden=quiz;
-    if(quiz)newQuestion();
+    if(quiz){history.replaceState(null,'','#quiz-'+model.id);newQuestion();}
     else{
       history.replaceState(null,'','#'+model.id);
       showNet();
@@ -259,9 +278,9 @@
   $('next').onclick=()=>show(index+1,quiz);
   $('quiz').onclick=()=>show(index,true);
   $('browse').onclick=()=>show(index,false);
-  window.addEventListener('hashchange',()=>show(hashIndex(),false));
+  window.addEventListener('hashchange',route);
   document.addEventListener('keydown',e=>{
-    if(document.querySelector('dialog[open]') || e.target.matches('canvas,input') || e.altKey||e.ctrlKey||e.metaKey)return;
+    if(!$('gallery').hidden||document.querySelector('dialog[open]') || e.target.matches('canvas,input,select') || e.altKey||e.ctrlKey||e.metaKey)return;
     if(e.key==='ArrowLeft'||e.key==='ArrowRight'){
       e.preventDefault();show(index+(e.key==='ArrowLeft'?-1:1),quiz);
     }
@@ -345,5 +364,5 @@
   stage.onpointerdown=e=>{drag=[e.clientX,e.clientY,...offset];stage.setPointerCapture(e.pointerId);};
   stage.onpointermove=e=>{if(drag){offset=[drag[2]+e.clientX-drag[0],drag[3]+e.clientY-drag[1]];setZoom(zoom);}};
   stage.onlostpointercapture=()=>{drag=null;};
-  show(hashIndex(),false);
+  route();
 })();

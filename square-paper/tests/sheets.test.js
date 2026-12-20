@@ -9,8 +9,10 @@ const key = p => p.map(x => Math.round(1e6 * x)).join(',');
 const same = (a,b) => Math.hypot(...sub(a,b)) < 1e-7;
 const outline = (m,type) => m.edges.filter(e => e.type === type).map(e => [e.a,e.b]);
 
-test('one compact sheet, three distinct cuts and crease patterns', () => {
-  assert.deepEqual(FoldModels.map(m => m.id), ['chair','arch','plane']);
+test('one compact sheet, fifty distinct cuts and crease patterns', () => {
+  assert.equal(FoldModels.length,50);
+  assert.equal(new Set(FoldModels.map(m => m.id)).size,50);
+  assert.equal(new Set(FoldModels.map(m => m.name)).size,50);
   assert.deepEqual(FoldBank.rows,[
     '..##.##..', '.#######.', '#########', '.#######.', '#########',
     '########.', '.########', '###.####.', '..#.##...'
@@ -30,22 +32,30 @@ test('one compact sheet, three distinct cuts and crease patterns', () => {
   }
   for (const type of ['cut','ridge','valley']) {
     const patterns = FoldModels.map(m => JSON.stringify(outline(m,type)));
-    assert.equal(new Set(patterns).size, 3);
+    assert.equal(new Set(patterns).size, FoldModels.length);
     assert.ok(patterns.every(s => s !== '[]'));
   }
 });
 
 // Build a reference surface from unit cubes independently of the crease data.
-function target(id) {
-  const cubes = [];
-  for (let x=0; x<7; x++) for (let y=0; y<6; y++) for (let z=0; z<4; z++) {
-    const chair = x<3 && y<4 && (z===1 || (y===3 && z===2) ||
-                  (z===0 && x!==1 && (y===0 || y===3)));
-    const arch = y===0 && (z===2 || x===1 || x===5 || (z===0 && (x===0 || x===6)));
-    const plane = (z===0 && (x===2 || (y===2 && x<5) || (y===5 && (x===1 || x===3)))) ||
-                  (z===1 && ((x===2 && y===5) || (y===2 && (x===0 || x===4))));
-    if ({chair,arch,plane}[id]) cubes.push([x,y,z]);
-  }
+const solids=require('./solids.json');
+test('no duplicate solids under translations, axis permutations or reflections',()=>{
+  assert.equal(solids.length,FoldModels.length);
+  const canonical=solids.map(cubes=>{
+    const keys=[];
+    for(const axes of [[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]]){
+      for(let signs=0;signs<8;signs++){
+        const variant=cubes.map(c=>axes.map((a,i)=>(signs>>i)&1?-c[a]:c[a]));
+        const origin=axes.map((_,i)=>Math.min(...variant.map(c=>c[i])));
+        keys.push(variant.map(c=>sub(c,origin).join(',')).sort().join('|'));
+      }
+    }
+    return keys.sort()[0];
+  });
+  assert.equal(new Set(canonical).size,solids.length);
+});
+
+function target(cubes) {
   const normals = [[1,0,0],[0,1,0],[0,0,1],[-1,0,0],[0,-1,0],[0,0,-1]];
   const surface = [];
   for (const c of cubes) for (const n of normals) {
@@ -71,7 +81,7 @@ function overlap(p,q) {
   return true;
 }
 
-for (const m of FoldModels) {
+for (const [index,m] of FoldModels.entries()) {
   test(m.id + ' closes with exactly the expected exterior and no open seams', () => {
     const shell = m.pose(m.count);
     assert.equal(shell.length, 62);
@@ -81,7 +91,7 @@ for (const m of FoldModels) {
     const vertices = shell.flatMap(f => f.corners.map(world));
     const origin = [0,1,2].map(d => Math.min(...vertices.map(v => v[d])));
     const faces = shell.map(f => key([...sub(world(f.center),origin), ...world(f.normal)]));
-    assert.deepEqual(faces.sort(),target(m.id));
+    assert.deepEqual(faces.sort(),target(solids[index]));
     const edges = new Set();
     for (const f of shell) for (let i=0; i<4; i++) {
       edges.add(key(f.corners[i])+'|'+key(f.corners[(i+1)%4]));

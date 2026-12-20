@@ -60,8 +60,7 @@
       node('path','d="'+d+'" stroke="#ffca52" stroke-width="10" opacity=".9"')+
       node('path','d="'+d+'" stroke="'+inks[edge.type]+'" stroke-width="4.5" stroke-dasharray="'+(edge.type==='valley'?'3 4.5':'11 4')+'"');
   }
-  function createRaster(){
-    const canvas=document.createElement('canvas');
+  function createRaster(canvas=document.createElement('canvas')){
     const gl=canvas.getContext('webgl',{alpha:true,antialias:true,preserveDrawingBuffer:true,premultipliedAlpha:false});
     if(!gl) return null;
     const program=gl.createProgram();
@@ -81,20 +80,26 @@
     const p=gl.getAttribLocation(program,'p'),c=gl.getAttribLocation(program,'c');
     return {canvas,gl,program,vertex,p,c};
   }
-  let raster;
+  let detailRaster,atlasRaster;
   function paintRaster(frame,polys,lines){
-    if(raster===undefined) raster=createRaster();
+    if(!frame.direct&&detailRaster===undefined)detailRaster=createRaster();
+    const raster=frame.direct||detailRaster;
     const {ctx,w,h}=frame;
     if(!raster||raster.gl.isContextLost()){
       // Paint lines with their faces so the backs of pleats stay hidden.
+      const strokes=new Map();
+      for(const line of lines)for(const id of [line.left,line.right]){
+        if(id===undefined)continue;
+        if(!strokes.has(id))strokes.set(id,[]);
+        strokes.get(id).push(line);
+      }
       polys.sort((a,b)=>b.depth-a.depth);
       for(const {points,c,id} of polys){
         ctx.fillStyle=css(c);
         ctx.beginPath();
         trace(ctx,points.map(p=>p.slice(0,2)));
         ctx.fill();
-        for(const {a,b,c,left,right} of lines){
-          if(left!==id && right!==id) continue;
+        for(const {a,b,c} of strokes.get(id)||[]){
           ctx.strokeStyle=css(c);
           ctx.lineWidth=1;
           ctx.beginPath();
@@ -106,14 +111,18 @@
       return;
     }
     const {gl,canvas,program,vertex,p,c}=raster;
-    const {width,height}=ctx.canvas;
+    const {width,height}=frame.direct?canvas:ctx.canvas;
     if(canvas.width!==width||canvas.height!==height){
       canvas.width=width;
       canvas.height=height;
     }
-    const data=[];
+    const data=new Float32Array(polys.length*36);
+    let k=0;
     for(const {points,c:ink} of polys) for(let i=1;i<points.length-1;i++)
-      for(const [x,y,z] of [points[0],points[i],points[i+1]]) data.push(x/w*2-1,1-y/h*2,z,...ink);
+      for(const [x,y,z] of [points[0],points[i],points[i+1]]){
+        data[k++]=x/w*2-1;data[k++]=1-y/h*2;data[k++]=z;
+        data[k++]=ink[0];data[k++]=ink[1];data[k++]=ink[2];
+      }
     gl.viewport(0,0,width,height);
     gl.clearColor(0,0,0,0);
     gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
@@ -121,28 +130,34 @@
     gl.depthFunc(gl.LEQUAL);
     gl.useProgram(program);
     gl.bindBuffer(gl.ARRAY_BUFFER,vertex);
-    gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(data),gl.STREAM_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER,data,gl.STREAM_DRAW);
     gl.enableVertexAttribArray(p);
     gl.enableVertexAttribArray(c);
     gl.vertexAttribPointer(p,3,gl.FLOAT,false,24,0);
     gl.vertexAttribPointer(c,3,gl.FLOAT,false,24,12);
     gl.drawArrays(gl.TRIANGLES,0,data.length/6);
     if(lines.length){
-      const vertices=lines.flatMap(({a,b,c:ink})=>[a,b].flatMap(([x,y,z])=>[x/w*2-1,1-y/h*2,z,...ink]));
-      gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(vertices),gl.STREAM_DRAW);
+      const vertices=new Float32Array(lines.length*12);
+      k=0;
+      for(const {a,b,c} of lines)for(const v of [a,b]){
+        vertices[k++]=v[0]/w*2-1;vertices[k++]=1-v[1]/h*2;vertices[k++]=v[2];
+        vertices[k++]=c[0];vertices[k++]=c[1];vertices[k++]=c[2];
+      }
+      gl.bufferData(gl.ARRAY_BUFFER,vertices,gl.STREAM_DRAW);
       gl.drawArrays(gl.LINES,0,vertices.length/6);
     }
-    ctx.drawImage(canvas,0,0,w,h);
+    if(!frame.direct)ctx.drawImage(canvas,0,0,w,h);
   }
 
-  function frameOf(canvas,printSize){
+  function frameOf(canvas,printSize,limit=2,direct=null){
     const w=printSize||canvas.clientWidth,h=printSize||canvas.clientHeight;
     if(!w||!h)return;
-    const ratio=clamp(window.devicePixelRatio||1,1.6,2);
+    const ratio=Math.min(limit,clamp(window.devicePixelRatio||1,1.6,2));
     if(canvas.width!==Math.round(w*ratio)||canvas.height!==Math.round(h*ratio)){
       canvas.width=Math.round(w*ratio);
       canvas.height=Math.round(h*ratio);
     }
+    if(direct)return {direct,w,h};
     const ctx=canvas.getContext('2d');
     ctx.setTransform(canvas.width/w,0,0,canvas.height/h,0,0);
     ctx.clearRect(0,0,w,h);
@@ -250,5 +265,75 @@
     }
     paintRaster(frame,polys,lines);
   }
-  globalThis.FoldView={defaultView,modelView,diagram,mark,location};
+  // All tiles share a single depth buffer. Project into disjoint rectangles
+  // before batching, keeping the same hinge geometry as the single-model view.
+  function drawAtlas(canvas,models,progress,layout,defaults,yaw,pitch){
+    if(atlasRaster===undefined)atlasRaster=createRaster(canvas);
+    if(atlasRaster?.gl.isContextLost())return;
+    const maxRatio=4096/Math.max(canvas.clientWidth,canvas.clientHeight);
+    const frame=frameOf(canvas,0,Math.min(progress===1?1.6:1,maxRatio),atlasRaster);
+    if(!frame)return;
+    const polys=[],lines=[],done=progress===1;
+    const light=unit([-.72,1,.52]);
+    models.forEach((m,index)=>{
+      const {x,y,w,h}=layout[index], base=defaults[index];
+      const az=base.yaw+yaw,el=clamp(base.pitch+pitch,-Math.PI/2,Math.PI/2);
+      const right=[Math.cos(az),Math.sin(az),0];
+      const eye=[Math.sin(az)*Math.cos(el),-Math.cos(az)*Math.cos(el),Math.sin(el)];
+      const axes=[right,cross(eye,right),eye].map(axis=>m.frames.map(v=>dot(axis,v)));
+      const view=([a,b,c])=>axes.map(v=>a*v[0]+b*v[1]+c*v[2]);
+      const step=progress*m.count, faces=m.pose(step);
+      let l=Infinity,r=-Infinity,b=Infinity,t=-Infinity;
+      const corners=faces.map(f=>f.corners.map(p=>{
+        const q=view(p);
+        l=Math.min(l,q[0]);r=Math.max(r,q[0]);
+        b=Math.min(b,q[1]);t=Math.max(t,q[1]);
+        return q;
+      }));
+      const scale=.91*Math.min(w/(r-l),h/(t-b));
+      const active=done?null:m.hinges[Math.ceil(step)-1];
+      const offset=index*faces.length;
+      for(const f of faces){
+        const normal=view(f.normal);
+        const lit=dot(normal,light)*(normal[2]<0?-1:1);
+        const shade=clamp(.37-.45*lit,.05,.69);
+        const c=blend([.97,.99,.95],[.10,.28,.26],shade);
+        const points=corners[f.id];
+        let depth=0;
+        for(const q of points){
+          q[0]=x+(q[0]-(l+r)/2)*scale;
+          q[1]=y-(q[1]-(b+t)/2)*scale;
+          q[2]/=-32;
+          depth+=q[2];
+        }
+        polys.push({id:f.id+offset,points,c,depth:depth/4});
+      }
+      function edge(i,d,color){
+        const a=corners[i][d],b=corners[i][(d+1)%4];
+        lines.push({a:[a[0],a[1],a[2]-.0006],b:[b[0],b[1],b[2]-.0006],c:color,left:offset+i});
+      }
+      if(done){
+        if(!m.rim){
+          const pairs=new Map();
+          for(const f of faces)for(let d=0;d<4;d++){
+            const key=add(f.corners[d],f.corners[(d+1)%4]).map(Math.round).join();
+            const twin=pairs.get(key);
+            if(!twin)pairs.set(key,[f.id,d]);
+            else if(dot(f.normal,faces[twin[0]].normal)>.999)pairs.delete(key);
+          }
+          m.rim=[...pairs.values()];
+        }
+        for(const [i,d] of m.rim)edge(i,d,[.24,.38,.34]);
+      }else{
+        for(const e of m.edges){
+          if(e.type==='flat')continue;
+          const ink=e===active?[1,.45,.05]:e.type==='ridge'?[.13,.42,.56]:e.type==='valley'?[.8,.35,.16]:[.22,.35,.32];
+          edge(e.i,e.d,ink);
+          if(e.type==='cut')edge(e.j,(e.d+2)%4,ink);
+        }
+      }
+    });
+    paintRaster(frame,polys,lines);
+  }
+  globalThis.FoldView={drawAtlas,defaultView,modelView,diagram,mark,location};
 })();
