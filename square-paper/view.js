@@ -1,5 +1,5 @@
 (function(){
-  const {cells,add,sub,dot,mul,cross,unit,rotate,transform,clamp,ease,blend}=FoldGeometry;
+  const {cells,add,sub,dot,mul,cross,unit,transform,clamp,blend}=FoldGeometry;
   const inks={cut:'#2d3d3a',border:'#253e38',ridge:'#136fa0',valley:'#ce592a'};
   const paper=['#e3f1ea','#d3e8de','#eaf4f0','#d6e5e6'];
   const css=c=>'rgb('+c.map(v=>Math.round(255*v)).join(',')+')';
@@ -165,19 +165,22 @@
     return [...found.values()];
   }
 
-  function modelView(canvas,m,step,{yaw=0,pitch=0,white=true,zoom=1,grid=false,selected=-1}={},printSize){
+  function defaultView(m){
+    return m.id==='plane' ? {yaw:-.62,pitch:.7,zoom:1} : {yaw:.59,pitch:.46,zoom:1};
+  }
+
+  function modelView(canvas,m,step,options={},printSize){
+    const {yaw:az,pitch:el,white=true,zoom,grid=false,selected=-1}={...defaultView(m),...options};
     const frame=frameOf(canvas,printSize);
     if(!frame)return;
-    const {w,h,ctx}=frame, progress=step/m.count;
+    const {w,h,ctx}=frame;
     const done=step>=m.count;
     const faces=m.pose(step);
-    const tilt=ease(clamp(progress*2.6,0,1)),align=ease(clamp((progress-.23)/.77,0,1));
-    const az=yaw+(m.id==='plane'?-.62:.59)*tilt;
-    const el=pitch+Math.PI/2+((m.id==='plane'?.7:.46)-Math.PI/2)*tilt;
+    // Only the hinges depend on progress. The root and view axes stay fixed.
     const right=[Math.cos(az),Math.sin(az),0];
     const eye=[Math.sin(az)*Math.cos(el),-Math.cos(az)*Math.cos(el),Math.sin(el)];
     const up=cross(eye,right);
-    const world=p=>done?transform(m.frames,p):rotate(p,m.axis,m.angle*align);
+    const world=p=>transform(m.frames,p);
     const view=p=>[dot(p,right),dot(p,up),dot(p,eye)];
     const toCamera=p=>view(world(p));
     const pts=faces.flatMap(f=>f.corners.map(toCamera));
@@ -247,5 +250,5 @@
     }
     paintRaster(frame,polys,lines);
   }
-  globalThis.FoldView={modelView,diagram,mark,location};
+  globalThis.FoldView={defaultView,modelView,diagram,mark,location};
 })();

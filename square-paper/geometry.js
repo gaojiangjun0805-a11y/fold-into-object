@@ -28,11 +28,6 @@
     const {parents,bend,order,basis}=plan;
     const root=parents.indexOf(-1);
     const frames=[...basis,cross(...basis)];
-    const [x,y,z]=frames;
-    const angle=Math.acos((x[0]+y[1]+z[2]-1)/2);
-    const axis=angle===0 ? [1,0,0] : angle===Math.PI
-      ? unit(frames.map((v,i)=>v.map((t,j)=>t+Number(i===j))).find(v=>dot(v,v)>0))
-      : unit([y[2]-z[1],z[0]-x[2],x[1]-y[0]]);
     const sequence=[root],patch=[];
     patch[root]=root;
     for(const i of sequence) parents.forEach((p,j)=>{
@@ -76,7 +71,7 @@
         return {center,corners,normal,id};
       });
     }
-    return {...plan,root,frames,axis,angle,sequence,patch,edges,hinges,pose,count:order.length};
+    return {...plan,root,frames,sequence,patch,edges,hinges,pose,count:order.length};
   }
   globalThis.FoldGeometry={add,sub,dot,mul,cross,unit,transform,rotate,blend,ease,clamp,cells,neighbors,prepare};
 })();

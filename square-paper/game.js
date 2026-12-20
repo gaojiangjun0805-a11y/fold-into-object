@@ -1,17 +1,15 @@
 (function(){
   const $=id=>document.getElementById(id);
   const models=FoldModels, V=FoldView;
-  const {clamp,cells,blend,transform,sub,mul,dot,ease}=FoldGeometry;
+  const {clamp,cells,blend,transform,sub,mul,dot}=FoldGeometry;
   const reduced=matchMedia('(prefers-reduced-motion: reduce)');
   const number=n=>String(n).padStart(2,'0');
   const canvas=$('model');
   let index=0,model,step,frame=0,numbers=false,white=true;
   let quiz=false,selected,submitted=false,choices=[];
-  let grid=false,selectedCell=-1,cellView=null;
-  const camera={yaw:0,pitch:0,zoom:1};
+  let grid=false,selectedCell=-1;
+  const camera={};
   const pointers=new Map();
-  const pitch=m=>m.id==='plane'?.7:.46;
-  const yaw=m=>m.id==='plane'?-.62:.59;
   const hashIndex=()=>Math.max(0,models.findIndex(m=>'#'+m.id===location.hash));
 
   function printPage(){
@@ -35,17 +33,12 @@
     $('numbers').textContent=numbers?'隐藏折序':'显示折序';
   }
   function draw(){
-    if(cellView){
-      // Start with the sheet face up, then turn toward the tracked face.
-      const t=ease(clamp((step/model.count-.75)*4,0,1));
-      camera.yaw=cellView.yaw*t;
-      camera.pitch=cellView.pitch*t;
-    }
     V.modelView(canvas,model,step,{...camera,white,grid:grid&&!quiz,selected:selectedCell});
   }
   function sync(){
     const k=Math.ceil(step), edge=model.hinges[k-1];
     const finished=step>=model.count,flat=step===0;
+    $('locate').hidden=quiz||!finished||selectedCell<0;
     $('scrub').max=model.count;
     $('scrub').value=step;
     $('scrub').setAttribute('aria-valuetext','第 '+k+' 折，共 '+model.count+' 折');
@@ -84,19 +77,18 @@
     frame=requestAnimationFrame(tick);
     sync();
   }
-  function reset(keepCell=false){
-    if(!keepCell)cellView=null;
-    Object.assign(camera,{yaw:0,pitch:0,zoom:1});
+  function reset(){
+    Object.assign(camera,V.defaultView(model));
     pointers.clear();
   }
   $('play').onclick=()=>{
     if(frame){stop();sync();return;}
-    if(step===model.count || step===0){reset(true);step=0;}
+    if(step===model.count)step=0;
     playTo(model.count,Math.max(200,(model.count-step)*430));
     if(window.innerWidth<=760)$('playback').scrollIntoView({block:'end',behavior:reduced.matches?'instant':'smooth'});
   };
   $('scrub').oninput=e=>seek(Number(e.target.value));
-  $('flat').onclick=()=>{reset(true);seek(0);};
+  $('flat').onclick=()=>seek(0);
   function byStep(dir){
     const next=clamp(dir>0?Math.floor(step)+1:Math.ceil(step)-1,0,model.count);
     if(reduced.matches)seek(next);
@@ -107,9 +99,8 @@
   $('track').onclick=()=>{
     grid=!grid;
     selectedCell=-1;
-    reset();
     showNet();
-    seek(model.count);
+    sync();
   };
   $('numbers').onclick=()=>{numbers=!numbers;showNet();sync();};
   $('color').onclick=()=>{
@@ -125,26 +116,27 @@
 
   // Aim at the selected square from outside. Check several rays so that
   // recesses and the faces between the posts can be seen, too.
-  function locateCell(id){
+  $('locate').onclick=()=>{
+    if(selectedCell<0||step!==model.count)return;
     const world=p=>transform(model.frames,p);
     const faces=model.pose(model.count).map(f=>({
       id:f.id,center:world(f.center),normal:world(f.normal),corners:f.corners.map(world)
     }));
-    const target=faces[id];
+    const target=faces[selectedCell];
     const origins=[target.center,...target.corners.map(c=>blend(target.center,c,.8))];
     let best=-Infinity;
-    reset();
+    const preferred=V.defaultView(model);
     for(let i=0;i<32;i++)for(let j=-8;j<=8;j++){
       const a=i*Math.PI/16,b=j*Math.PI/16;
       const eye=[Math.sin(a)*Math.cos(b),-Math.cos(a)*Math.cos(b),Math.sin(b)];
       const facing=dot(eye,target.normal);
       if(facing<.15)continue;
-      let rating=facing-.45*Math.abs(facing-.85)-.25*Math.abs(b-.46)+.1*Math.cos(a-yaw(model));
+      let rating=facing-.45*Math.abs(facing-.85)-.25*Math.abs(b-.46)+.1*Math.cos(a-preferred.yaw);
       if(rating<=best)continue;
       for(const origin of origins){
         const blocked=faces.some(f=>{
           const k=dot(eye,f.normal);
-          if(f.id===id||Math.abs(k)<1e-6)return false;
+          if(f.id===selectedCell||Math.abs(k)<1e-6)return false;
           const delta=sub(f.center,origin), t=dot(delta,f.normal)/k;
           return t>1e-6 && sub(delta,mul(eye,t)).every(x=>Math.abs(x)<.5001);
         });
@@ -153,15 +145,13 @@
       }
       if(rating>best){
         best=rating;
-        camera.yaw=a-yaw(model);
-        camera.pitch=b-pitch(model);
+        camera.yaw=a;
+        camera.pitch=b;
       }
     }
-    cellView={yaw:Math.atan2(Math.sin(camera.yaw),Math.cos(camera.yaw)),pitch:camera.pitch};
-    selectedCell=id;
-    showNet();
-    seek(model.count);
-  }
+    camera.zoom=1;
+    draw();
+  };
 
   // Transform screen coordinates into the diagram's viewBox at any size.
   $('net').onclick=event=>{
@@ -170,7 +160,11 @@
     const x=p.x/60,y=9-p.y/60;
     if(grid){
       const id=cells.findIndex(([u,v])=>Math.abs(x-u)<=.5&&Math.abs(y-v)<=.5);
-      if(id>=0)locateCell(id);
+      if(id>=0){
+        selectedCell=id;
+        showNet();
+        sync();
+      }
       return;
     }
     let best=.16,match;
@@ -183,7 +177,6 @@
       if(delta<best){best=delta;match=e;}
     }
     if(!match){openZoom(model);return;}
-    reset();
     step=match.step-1;
     if(reduced.matches)seek(match.step);
     else playTo(match.step,820);
@@ -241,10 +234,12 @@
     stop();
     quiz=challenge;
     index=(next+models.length)%models.length;
-    model=models[index];
+    if(model!==models[index]){
+      model=models[index];
+      reset();
+    }
     selectedCell=-1;
     step=model.count;
-    reset();
     dots.forEach((b,i)=>{if(i===index)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
     $('counter').textContent=number(index+1)+' / 03';
     $('name').textContent=quiz?'猜折法':model.name;
@@ -288,16 +283,15 @@
   }
 
   function turn(x,y){
-    cellView=null;
     camera.yaw+=x;
-    camera.pitch=clamp(camera.pitch+y,-Math.PI/2-pitch(model),Math.PI/2-pitch(model));
+    camera.pitch=clamp(camera.pitch+y,-Math.PI/2,Math.PI/2);
     draw();
   }
   $('left').onclick=()=>turn(-Math.PI/6,0);
   $('right').onclick=()=>turn(Math.PI/6,0);
   $('reset').onclick=()=>{reset();draw();};
   for(const [id,a] of [['front',0],['top',Math.PI/2],['base',-Math.PI/2]]){
-    $(id).onclick=()=>{reset();turn(-yaw(model),a-pitch(model));};
+    $(id).onclick=()=>{reset();camera.yaw=0;camera.pitch=a;draw();};
   }
   canvas.onkeydown=e=>{
     const move={ArrowLeft:[-.2,0],ArrowRight:[.2,0],ArrowUp:[0,.2],ArrowDown:[0,-.2]}[e.key];

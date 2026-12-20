@@ -27,9 +27,6 @@ test('one compact sheet, three distinct cuts and crease patterns', () => {
     assert.equal(new Set(m.order).size, m.bend.filter(Boolean).length);
     assert.ok(m.bend.every(a => [-1,0,1].includes(a)));
     assert.ok(m.hinges.every(h => ['ridge','valley'].includes(h.type)));
-    for (const axis of [[1,0,0],[0,1,0],[0,0,1]]) {
-      assert.ok(same(FoldGeometry.rotate(axis,m.axis,m.angle),transform(m.frames,axis)));
-    }
   }
   for (const type of ['cut','ridge','valley']) {
     const patterns = FoldModels.map(m => JSON.stringify(outline(m,type)));
