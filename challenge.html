@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#f5f5ef">
 <title>折面成物 · 一张底板，三种折法</title>
-<link rel="stylesheet" href="square-paper/styles.css?v=three-1">
-<script defer src="square-paper/bank.js?v=three-1"></script>
-<script defer src="square-paper/geometry.js?v=three-1"></script>
-<script defer src="square-paper/models.js?v=three-1"></script>
-<script defer src="square-paper/view.js?v=three-1"></script>
-<script defer src="square-paper/game.js?v=three-1"></script>
+<link rel="stylesheet" href="square-paper/styles.css?v=all62-1">
+<script defer src="square-paper/bank.js?v=all62-1"></script>
+<script defer src="square-paper/geometry.js?v=all62-1"></script>
+<script defer src="square-paper/models.js?v=all62-1"></script>
+<script defer src="square-paper/view.js?v=all62-1"></script>
+<script defer src="square-paper/game.js?v=all62-1"></script>
 </head>
 <body>
 <header><div class="wrap head">
@@ -37,12 +37,13 @@
     <section class="card" id="pattern">
       <div class="tools">
         <h2>展开图</h2>
+        <button id="track" aria-pressed="false">方格对照</button>
         <button id="numbers" aria-pressed="false">显示折序</button>
         <button id="enlarge"><svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5"/></svg>放大</button>
       </div>
       <div class="drawing grid" id="net"></div>
       <div class="legend">
-        <span><i></i>裁切</span><span><i class="ridge"></i>山折</span><span><i class="valley"></i>谷折</span><span><i class="tab"></i>内折衬片</span>
+        <span><i></i>裁切</span><span><i class="ridge"></i>山折</span><span><i class="valley"></i>谷折</span>
       </div>
     </section>
     <section class="card" id="result">
@@ -74,23 +75,23 @@
     </div>
     <button id="flat">回到平面</button>
   </section>
-  <footer><span>同一张异形底板 · 三种切线与折法</span><span>沿实线裁切，虚线只折不剪。接缝可用胶带固定。</span></footer>
+  <footer><span>同一张异形底板 · 62 格全部构成外表面</span><span>沿实线裁切，虚线只折不剪。接缝可用胶带固定。</span></footer>
 </main>
 <dialog id="guide">
   <div class="tools"><h2>折叠说明</h2><form method="dialog"><button aria-label="关闭">×</button></form></div>
   <ol>
     <li><b>先裁底板。</b>三张都用相同的缩放比例在薄纸上打印，图案朝上。沿黑色实线剪外轮廓，再剪内部实线，剪到线端就停。整张纸应仍然连在一起。</li>
-    <li><b>先折斜纹衬片。</b>沿衬片的蓝色虚线把它向纸背折 180°，贴平在相邻方格背后。可用少量胶固定。</li>
+    <li><b>核对方格。</b>底板的 62 格各占一个外表面位置。点「方格对照」，再点展开图里的任意一格，就能看到它在成品上的位置。</li>
     <li><b>按折序围合。</b>点「显示折序」，按数字由小到大，折动虚线旁标有该数字的一侧。蓝色长虚线山折 90°，折痕向你凸起。橙色短虚线谷折 90°，折痕向里凹下。</li>
     <li><b>对齐接缝。</b>本页按无厚度纸面演示。实体纸有厚度，闭合时可微调折角，最后用透明胶带固定接缝。</li>
   </ol>
   <p>在展开图上左右滑动、点翻页按钮或按键盘左右键翻页。点击图上的虚线可跳到对应步骤。播放时可暂停或拖动进度条。</p>
-  <p><a href="square-paper/patterns.pdf" download="折面成物-三张图纸.pdf">下载全部三张 A4 图纸</a></p>
+  <p><a href="square-paper/patterns.pdf?v=all62-1" download="折面成物-三张图纸.pdf">下载全部三张 A4 图纸</a></p>
 </dialog>
 <dialog id="zoom-dialog">
   <div class="tools"><h2 id="zoom-title">展开图</h2><button id="minus" aria-label="缩小">−</button><button id="fit">100%</button><button id="plus" aria-label="放大">＋</button><form method="dialog"><button aria-label="关闭">×</button></form></div>
   <div id="zoom-stage" class="grid"><div id="zoom-net"></div></div>
-  <div class="legend"><span><i></i>裁切</span><span><i class="ridge"></i>山折</span><span><i class="valley"></i>谷折</span><span><i class="tab"></i>内折衬片</span></div>
+  <div class="legend"><span><i></i>裁切</span><span><i class="ridge"></i>山折</span><span><i class="valley"></i>谷折</span></div>
 </dialog>
 <article id="paper"></article>
 </body>

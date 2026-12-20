@@ -11,6 +11,10 @@ const outline = (m,type) => m.edges.filter(e => e.type === type).map(e => [e.a,e
 
 test('one compact sheet, three distinct cuts and crease patterns', () => {
   assert.deepEqual(FoldModels.map(m => m.id), ['chair','arch','plane']);
+  assert.deepEqual(FoldBank.rows,[
+    '..##.##..', '.#######.', '#########', '.#######.', '#########',
+    '########.', '.########', '###.####.', '..#.##...'
+  ]);
   assert.equal(cells.length, 62);
   for (const m of FoldModels) {
     assert.deepEqual(m.pose(0).map(f => f.center), cells);
@@ -21,9 +25,11 @@ test('one compact sheet, three distinct cuts and crease patterns', () => {
       m.edges.some(e => e.child === i && e.type !== 'cut' && e.j >= 0)));
     assert.deepEqual(m.hinges.map(e => e.child), m.order);
     assert.equal(new Set(m.order).size, m.bend.filter(Boolean).length);
-    assert.ok(m.hinges.slice(0,8).every(e => e.type === 'tuck'));
-    assert.equal(new Set(m.order.slice(0,8).map(i => m.parents[i])).size, 8);
-    for (const i of m.order.slice(0,8)) assert.ok(!m.parents.includes(i));
+    assert.ok(m.bend.every(a => [-1,0,1].includes(a)));
+    assert.ok(m.hinges.every(h => ['ridge','valley'].includes(h.type)));
+    for (const axis of [[1,0,0],[0,1,0],[0,0,1]]) {
+      assert.ok(same(FoldGeometry.rotate(axis,m.axis,m.angle),transform(m.frames,axis)));
+    }
   }
   for (const type of ['cut','ridge','valley']) {
     const patterns = FoldModels.map(m => JSON.stringify(outline(m,type)));
@@ -35,11 +41,12 @@ test('one compact sheet, three distinct cuts and crease patterns', () => {
 // Build a reference surface from unit cubes independently of the crease data.
 function target(id) {
   const cubes = [];
-  for (let x=0; x<5; x++) for (let y=0; y<6; y++) for (let z=0; z<3; z++) {
-    const chair = x<3 && y<3 && (z===0 || y===2 || (x!==1 && z===1));
-    const arch = y<2 && (x===0 || x===4 || (y===1 && z===2));
-    const plane = (z===0 && (x===2 || y===2 || (y===5 && (x===1 || x===3)))) ||
-                  (x===2 && y===5 && z===1);
+  for (let x=0; x<7; x++) for (let y=0; y<6; y++) for (let z=0; z<4; z++) {
+    const chair = x<3 && y<4 && (z===1 || (y===3 && z===2) ||
+                  (z===0 && x!==1 && (y===0 || y===3)));
+    const arch = y===0 && (z===2 || x===1 || x===5 || (z===0 && (x===0 || x===6)));
+    const plane = (z===0 && (x===2 || (y===2 && x<5) || (y===5 && (x===1 || x===3)))) ||
+                  (z===1 && ((x===2 && y===5) || (y===2 && (x===0 || x===4))));
     if ({chair,arch,plane}[id]) cubes.push([x,y,z]);
   }
   const normals = [[1,0,0],[0,1,0],[0,0,1],[-1,0,0],[0,-1,0],[0,0,-1]];
@@ -69,8 +76,10 @@ function overlap(p,q) {
 
 for (const m of FoldModels) {
   test(m.id + ' closes with exactly the expected exterior and no open seams', () => {
-    const shell = m.pose(m.count).filter(f => !f.tucked);
-    assert.equal(shell.length, 54);
+    const shell = m.pose(m.count);
+    assert.equal(shell.length, 62);
+    assert.equal(new Set(shell.map(f => key(f.center))).size, 62);
+    assert.deepEqual(shell.map(f => f.id), cells.map((_,i) => i));
     const world = p => transform(m.frames,p);
     const vertices = shell.flatMap(f => f.corners.map(world));
     const origin = [0,1,2].map(d => Math.min(...vertices.map(v => v[d])));
@@ -85,22 +94,21 @@ for (const m of FoldModels) {
     assert.equal(new Set(vertices.map(key)).size - edges.size/2 + shell.length, 2);
   });
 
-  test(m.id + ' keeps hinges attached, flaps aligned and faces clear during folding', () => {
+  test(m.id + ' keeps every hinge attached and all 62 squares distinct during folding', () => {
     const joined = m.edges.filter(e => e.type!=='cut' && e.type!=='border');
     for (let k=0; k<=m.count*12; k++) {
       const pose = m.pose(k/12);
+      assert.equal(pose.length,62);
       for (const {i,j,d} of joined) {
         const a=pose[i].corners, b=pose[j].corners;
         assert.ok(same(a[d],b[(d+3)%4]) && same(a[(d+1)%4],b[(d+2)%4]));
       }
       for (const f of pose) {
-        if (f.tucked) {
-          const parent = pose[m.parents[f.id]];
-          assert.ok(same(f.center,parent.center) && same(f.normal,mul(parent.normal,-1)));
-          continue;
+        for (let i=0; i<4; i++) {
+          assert.ok(Math.abs(Math.hypot(...sub(f.corners[i],f.corners[(i+1)%4]))-1)<1e-7);
         }
         for (let i=0; i<f.id; i++) {
-          if (!pose[i].tucked && overlap(f,pose[i])) {
+          if (overlap(f,pose[i])) {
             assert.fail('Faces '+i+' and '+f.id+' intersect at step '+k/12);
           }
         }

@@ -1,12 +1,13 @@
 (function(){
   const $=id=>document.getElementById(id);
   const models=FoldModels, V=FoldView;
-  const {clamp,cells,blend}=FoldGeometry;
+  const {clamp,cells,blend,transform,sub,mul,dot,ease}=FoldGeometry;
   const reduced=matchMedia('(prefers-reduced-motion: reduce)');
   const number=n=>String(n).padStart(2,'0');
   const canvas=$('model');
   let index=0,model,step,frame=0,numbers=false,white=true;
   let quiz=false,selected,submitted=false,choices=[];
+  let grid=false,selectedCell=-1,cellView=null;
   const camera={yaw:0,pitch:0,zoom:1};
   const pointers=new Map();
   const pitch=m=>m.id==='plane'?.7:.46;
@@ -17,22 +18,30 @@
     const h=document.createElement('h1');
     h.textContent='折面成物　'+number(index+1)+' / 03　'+model.name;
     $('paper').replaceChildren(h,document.querySelector('.legend').cloneNode(true));
-    $('paper').insertAdjacentHTML('beforeend',V.diagram(model,{numbers:true,plain:true,prefix:'paper'})+
+    $('paper').insertAdjacentHTML('beforeend',V.diagram(model,{numbers:true,plain:true})+
       '<div class="steps"><div>'+
       '<p>① 图案朝上，沿黑色实线裁外轮廓和内部切口。剪到线端就停。</p>'+
-      '<p>② 按数字顺序，折动虚线旁标有该数字的一侧。先把 8 个斜纹衬片沿蓝线向纸背折 180°，贴平固定。</p>'+
-      '<p>③ 其余蓝色长虚线山折 90°，橙色短虚线谷折 90°。向你凸起的是山折，向里凹下的是谷折。</p>'+
+      '<p>② 按数字顺序，折动虚线旁标有该数字的一侧。保留全部 62 格，每格各占一处外表面。</p>'+
+      '<p>③ 蓝色长虚线山折 90°，橙色短虚线谷折 90°。向你凸起的是山折，向里凹下的是谷折。</p>'+
       '<p>④ 参照右图合拢各面，用透明胶带固定接缝。</p>'+
       '</div><canvas></canvas></div>');
     V.modelView($('paper').querySelector('canvas'),model,model.count,{},480);
   }
   function showNet(){
-    $('net').innerHTML=V.diagram(model,{numbers});
+    $('net').innerHTML=V.diagram(model,{numbers,grid,selected:selectedCell});
+    $('net').classList.toggle('tracking',grid);
+    $('track').setAttribute('aria-pressed',grid);
     $('numbers').setAttribute('aria-pressed',numbers);
     $('numbers').textContent=numbers?'隐藏折序':'显示折序';
   }
   function draw(){
-    V.modelView(canvas,model,step,{...camera,white});
+    if(cellView){
+      // Start with the sheet face up, then turn toward the tracked face.
+      const t=ease(clamp((step/model.count-.75)*4,0,1));
+      camera.yaw=cellView.yaw*t;
+      camera.pitch=cellView.pitch*t;
+    }
+    V.modelView(canvas,model,step,{...camera,white,grid:grid&&!quiz,selected:selectedCell});
   }
   function sync(){
     const k=Math.ceil(step), edge=model.hinges[k-1];
@@ -45,8 +54,9 @@
     $('next-step').disabled=finished;
     $('play').textContent=frame?'Ⅱ　暂停':flat||finished?'▶　播放折叠':'▶　继续折叠';
     let note=flat?'沿黑色实线裁开，保留所有方格':finished?'折叠完成 · 拖动模型查看各面':'';
+    if(grid&&finished)note=selectedCell<0?'点展开图中的方格，查看它在成品上的位置':V.location(selectedCell)+' · 这一格在成品上标为金色';
     if(!note){
-      const action={tuck:'衬片向背面折 180°',valley:'谷折 90°',ridge:'山折 90°'}[edge.type];
+      const action={valley:'谷折 90°',ridge:'山折 90°'}[edge.type];
       note=V.location(edge.child)+' 与 '+V.location(model.parents[edge.child])+' 之间 · '+action;
     }
     if($('status').textContent!==note)$('status').textContent=note;
@@ -74,18 +84,19 @@
     frame=requestAnimationFrame(tick);
     sync();
   }
-  function reset(){
+  function reset(keepCell=false){
+    if(!keepCell)cellView=null;
     Object.assign(camera,{yaw:0,pitch:0,zoom:1});
     pointers.clear();
   }
   $('play').onclick=()=>{
     if(frame){stop();sync();return;}
-    if(step===model.count || step===0){reset();step=0;}
+    if(step===model.count || step===0){reset(true);step=0;}
     playTo(model.count,Math.max(200,(model.count-step)*430));
     if(window.innerWidth<=760)$('playback').scrollIntoView({block:'end',behavior:reduced.matches?'instant':'smooth'});
   };
   $('scrub').oninput=e=>seek(Number(e.target.value));
-  $('flat').onclick=()=>{reset();seek(0);};
+  $('flat').onclick=()=>{reset(true);seek(0);};
   function byStep(dir){
     const next=clamp(dir>0?Math.floor(step)+1:Math.ceil(step)-1,0,model.count);
     if(reduced.matches)seek(next);
@@ -93,6 +104,13 @@
   }
   $('previous-step').onclick=()=>byStep(-1);
   $('next-step').onclick=()=>byStep(1);
+  $('track').onclick=()=>{
+    grid=!grid;
+    selectedCell=-1;
+    reset();
+    showNet();
+    seek(model.count);
+  };
   $('numbers').onclick=()=>{numbers=!numbers;showNet();sync();};
   $('color').onclick=()=>{
     white=!white;
@@ -105,11 +123,56 @@
   window.addEventListener('beforeprint',printPage);
   $('help').onclick=()=>{stop();sync();$('guide').showModal();};
 
+  // Aim at the selected square from outside. Check several rays so that
+  // recesses and the faces between the posts can be seen, too.
+  function locateCell(id){
+    const world=p=>transform(model.frames,p);
+    const faces=model.pose(model.count).map(f=>({
+      id:f.id,center:world(f.center),normal:world(f.normal),corners:f.corners.map(world)
+    }));
+    const target=faces[id];
+    const origins=[target.center,...target.corners.map(c=>blend(target.center,c,.8))];
+    let best=-Infinity;
+    reset();
+    for(let i=0;i<32;i++)for(let j=-8;j<=8;j++){
+      const a=i*Math.PI/16,b=j*Math.PI/16;
+      const eye=[Math.sin(a)*Math.cos(b),-Math.cos(a)*Math.cos(b),Math.sin(b)];
+      const facing=dot(eye,target.normal);
+      if(facing<.15)continue;
+      let rating=facing-.45*Math.abs(facing-.85)-.25*Math.abs(b-.46)+.1*Math.cos(a-yaw(model));
+      if(rating<=best)continue;
+      for(const origin of origins){
+        const blocked=faces.some(f=>{
+          const k=dot(eye,f.normal);
+          if(f.id===id||Math.abs(k)<1e-6)return false;
+          const delta=sub(f.center,origin), t=dot(delta,f.normal)/k;
+          return t>1e-6 && sub(delta,mul(eye,t)).every(x=>Math.abs(x)<.5001);
+        });
+        if(blocked)rating-=origin===target.center?10:1;
+        if(rating<=best)break;
+      }
+      if(rating>best){
+        best=rating;
+        camera.yaw=a-yaw(model);
+        camera.pitch=b-pitch(model);
+      }
+    }
+    cellView={yaw:Math.atan2(Math.sin(camera.yaw),Math.cos(camera.yaw)),pitch:camera.pitch};
+    selectedCell=id;
+    showNet();
+    seek(model.count);
+  }
+
   // Transform screen coordinates into the diagram's viewBox at any size.
   $('net').onclick=event=>{
     const svg=$('net').querySelector('svg');
     const p=new DOMPoint(event.clientX,event.clientY).matrixTransform(svg.getScreenCTM().inverse());
     const x=p.x/60,y=9-p.y/60;
+    if(grid){
+      const id=cells.findIndex(([u,v])=>Math.abs(x-u)<=.5&&Math.abs(y-v)<=.5);
+      if(id>=0)locateCell(id);
+      return;
+    }
     let best=.16,match;
     for(const e of model.hinges){
       const [a,b]=e.a,[c,d]=e.b;
@@ -141,7 +204,7 @@
     }
     choices.forEach((m,i)=>{
       const b=document.createElement('button');
-      b.innerHTML=V.diagram(m,{coords:false,prefix:'q'+i})+String.fromCharCode(65+i);
+      b.innerHTML=V.diagram(m,{coords:false})+String.fromCharCode(65+i);
       b.setAttribute('aria-pressed','false');
       b.onclick=()=>{
         if(!submitted){
@@ -179,6 +242,7 @@
     quiz=challenge;
     index=(next+models.length)%models.length;
     model=models[index];
+    selectedCell=-1;
     step=model.count;
     reset();
     dots.forEach((b,i)=>{if(i===index)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
@@ -224,6 +288,7 @@
   }
 
   function turn(x,y){
+    cellView=null;
     camera.yaw+=x;
     camera.pitch=clamp(camera.pitch+y,-Math.PI/2-pitch(model),Math.PI/2-pitch(model));
     draw();
@@ -274,7 +339,7 @@
   function openZoom(m,title){
     stop();sync();
     $('zoom-title').textContent=title||m.name+' · 展开图';
-    $('zoom-net').innerHTML=V.diagram(m,{numbers:!quiz&&numbers,prefix:'zoom'});
+    $('zoom-net').innerHTML=V.diagram(m,{numbers:!quiz&&numbers,grid:!quiz&&grid,selected:selectedCell});
     $('zoom-dialog').showModal();
     setZoom(1);
   }

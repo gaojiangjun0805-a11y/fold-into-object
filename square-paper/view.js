@@ -1,6 +1,6 @@
 (function(){
   const {cells,add,sub,dot,mul,cross,unit,rotate,transform,clamp,ease,blend}=FoldGeometry;
-  const inks={cut:'#2d3d3a',border:'#253e38',ridge:'#136fa0',valley:'#ce592a',tuck:'#136fa0'};
+  const inks={cut:'#2d3d3a',border:'#253e38',ridge:'#136fa0',valley:'#ce592a'};
   const paper=['#e3f1ea','#d3e8de','#eaf4f0','#d6e5e6'];
   const css=c=>'rgb('+c.map(v=>Math.round(255*v)).join(',')+')';
   function trace(ctx,points){
@@ -16,9 +16,8 @@
     const [x,y]=cells[id];
     return letters[Math.floor(x)]+Math.ceil(9-y);
   }
-  function diagram(model,{numbers=false,plain=false,prefix='main',coords=true}={}){
-    const hatch=prefix+'-hatch';
-    let body='<defs><pattern id="'+hatch+'" width="8" height="8" patternUnits="userSpaceOnUse"><path d="M-1 1L1 -1M0 8L8 0M7 9L9 7" stroke="#b88f4e" stroke-width="1.35"/></pattern></defs>';
+  function diagram(model,{numbers=false,plain=false,grid=false,selected=-1,coords=true}={}){
+    let body='';
     if(coords) for(let j=0;j<9;j++){
       const label='font-size="14" fill="#72857e" font-family="monospace" text-anchor="middle"';
       body+=node('text',label+' x="'+(j*60+30)+'" y="-11"',letters[j]);
@@ -28,26 +27,15 @@
     cells.forEach((p,i)=>{
       const [x,y]=xy(p),group=model.patch[i];
       if(!colors.has(group))colors.set(group,colors.size%paper.length);
-      const tab=model.bend[i]===2;
-      const color=plain?'#fff':tab?'#fcecc9':paper[colors.get(group)];
+      const color=plain?'#fff':i===selected?'#ffba44':paper[colors.get(group)];
       const rect='x="'+(x-30)+'" y="'+(y-30)+'" width="60" height="60"';
-      body+=node('rect',rect+' fill="'+color+'" stroke="'+color+'" stroke-width=".7"');
-      if(tab && plain){
-        // Short vector lines keep the hatch crisp on an A4 print.
-        const lines=[];
-        for(let i=-28; i<=28; i+=4){
-          const v=30-Math.abs(i);
-          lines.push('M'+[x+i-v,y+i+v].join(' ')+'l'+[2*v,-2*v].join(' '));
-        }
-        body+=node('path','d="'+lines.join('')+'" stroke="#b88f4e" stroke-width="1.35"');
-      }else if(tab)body+=node('rect',rect+' fill="url(#'+hatch+')"');
+      body+=node('rect',rect+' fill="'+color+'" stroke="'+(grid?'#99b6a7':color)+'" stroke-width="'+(grid?1.1:.7)+'"');
     });
     // Cuts run to their true endpoints. Numbers sit beside, never on, a hinge.
-    for(const type of ['flat','ridge','tuck','valley','cut','border']){
-      if(type==='flat')continue;
+    for(const type of ['ridge','valley','cut','border']){
       const edges=model.edges.filter(e=>e.type===type);
       const d=edges.map(e=>path([e.a,e.b])).join('');
-      const dash=type==='valley'?'3 4.5':type==='ridge'||type==='tuck'?'11 4':'none';
+      const dash=type==='valley'?'3 4.5':type==='ridge'?'11 4':'none';
       const width=type==='border'?3.1:type==='cut'?2.6:2.45;
       body+=node('path','d="'+d+'" stroke="'+inks[type]+'" fill="none" stroke-width="'+width+'" stroke-dasharray="'+dash+'" stroke-linecap="'+(dash==='none'?'round':'butt')+'"');
     }
@@ -177,21 +165,19 @@
     return [...found.values()];
   }
 
-  function modelView(canvas,m,step,{yaw=0,pitch=0,white=true,zoom=1}={},printSize){
+  function modelView(canvas,m,step,{yaw=0,pitch=0,white=true,zoom=1,grid=false,selected=-1}={},printSize){
     const frame=frameOf(canvas,printSize);
     if(!frame)return;
     const {w,h,ctx}=frame, progress=step/m.count;
     const done=step>=m.count;
-    const faces=m.pose(step).filter(f=>!f.tucked);
+    const faces=m.pose(step);
     const tilt=ease(clamp(progress*2.6,0,1)),align=ease(clamp((progress-.23)/.77,0,1));
     const az=yaw+(m.id==='plane'?-.62:.59)*tilt;
     const el=pitch+Math.PI/2+((m.id==='plane'?.7:.46)-Math.PI/2)*tilt;
     const right=[Math.cos(az),Math.sin(az),0];
     const eye=[Math.sin(az)*Math.cos(el),-Math.cos(az)*Math.cos(el),Math.sin(el)];
     const up=cross(eye,right);
-    // The solved root orientations are 180° turns around a coordinate axis.
-    const axis=m.frames.find((v,i)=>v[i]===1);
-    const world=p=>done?transform(m.frames,p):rotate(p,axis,Math.PI*align);
+    const world=p=>done?transform(m.frames,p):rotate(p,m.axis,m.angle*align);
     const view=p=>[dot(p,right),dot(p,up),dot(p,eye)];
     const toCamera=p=>view(world(p));
     const pts=faces.flatMap(f=>f.corners.map(toCamera));
@@ -224,8 +210,8 @@
       const normal=toCamera(f.normal);
       const lit=dot(normal,light)*(normal[2]<0?-1:1);
       const shade=clamp(.33-.44*lit,.012,.69);
-      const base=white?[1,.999,.977]:[.68,.87,.79];
-      const c=blend(base,[.12,.22,.24],shade);
+      const base=f.id===selected?[1,.68,.14]:white?[1,.999,.977]:[.68,.87,.79];
+      const c=blend(base,[.12,.22,.24],f.id===selected?shade*.22:shade);
       const points=f.corners.map(point);
       return {id:f.id,points,c,depth:points.reduce((s,p)=>s+p[2],0)/4};
     });
@@ -237,6 +223,10 @@
         const off=[-dy*k/len,dx*k/len,-.00055];
         lines.push({a:add(start,off),b:add(end,off),c,left,right});
       }
+    }
+    if(grid){
+      for(const f of faces)for(let d=0;d<4;d++)
+        stroke(f.corners[d],f.corners[(d+1)%4],[.32,.46,.43],f.id);
     }
     if(done){
       for(const e of outline(faces))stroke(e.a,e.b,[.31,.38,.37],e.left,e.right);

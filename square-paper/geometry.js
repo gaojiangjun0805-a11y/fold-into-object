@@ -28,6 +28,11 @@
     const {parents,bend,order,basis}=plan;
     const root=parents.indexOf(-1);
     const frames=[...basis,cross(...basis)];
+    const [x,y,z]=frames;
+    const angle=Math.acos((x[0]+y[1]+z[2]-1)/2);
+    const axis=angle===0 ? [1,0,0] : angle===Math.PI
+      ? unit(frames.map((v,i)=>v.map((t,j)=>t+Number(i===j))).find(v=>dot(v,v)>0))
+      : unit([y[2]-z[1],z[0]-x[2],x[1]-y[0]]);
     const sequence=[root],patch=[];
     patch[root]=root;
     for(const i of sequence) parents.forEach((p,j)=>{
@@ -43,7 +48,7 @@
       const off=[-dir[1]/2,dir[0]/2,0];
       const child=parents[i]===j && j>=0 ? i : parents[j]===i ? j : -1;
       const type=j<0 ? 'border' : patch[i]===patch[j] ? 'flat' : child<0 ? 'cut' :
-        bend[child]===-1 ? 'valley' : bend[child]===2 ? 'tuck' : 'ridge';
+        bend[child]===-1 ? 'valley' : 'ridge';
       edges.push({a:sub(mid,off),b:add(mid,off),i,j,d,type,step:order.indexOf(child)+1,child});
     }));
     const hinges=order.map((_,k)=>edges.find(e=>e.step===k+1));
@@ -68,10 +73,10 @@
         const [x,y,normal]=axes;
         const u=mul(x,.5),v=mul(y,.5);
         const corners=[sub(add(center,u),v),add(add(center,u),v),add(sub(center,u),v),sub(sub(center,u),v)];
-        return {center,corners,normal,id,tucked:bend[id]===2 && step>=rank[id]+1};
+        return {center,corners,normal,id};
       });
     }
-    return {...plan,root,frames,sequence,patch,edges,hinges,pose,count:order.length};
+    return {...plan,root,frames,axis,angle,sequence,patch,edges,hinges,pose,count:order.length};
   }
   globalThis.FoldGeometry={add,sub,dot,mul,cross,unit,transform,rotate,blend,ease,clamp,cells,neighbors,prepare};
 })();
